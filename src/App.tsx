@@ -165,23 +165,6 @@ export default function App() {
     }
   };
 
-  const importGtfs = async (file?: File) => {
-    if (!file) return;
-    setFeedBusy(true);
-    setFeedError("");
-    try {
-      if (!file.name.toLowerCase().endsWith(".zip")) {
-        throw new Error("Selecciona el ZIP del paquete GTFS, no un archivo CSV individual.");
-      }
-      loadGtfsBuffer(await file.arrayBuffer(), "file");
-    } catch (error) {
-      setFeedError(error instanceof Error ? error.message : "No se pudo leer el archivo GTFS.");
-    } finally {
-      setFeedBusy(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-    }
-  };
-
   const addSelectedRoute = () => {
     if (!selectedFeedRoute || !selectedVariant) return;
     const exists = transitRef.current.some((item) => item.gtfsRouteId === selectedFeedRoute.route.routeId && item.variantId === selectedVariant.id);
