@@ -26,11 +26,11 @@
 - [ ] Crear un formato de paquete versionado.
 
 ## MVP 0.4 — Plugin Roblox
-- [ ] Crear plugin Luau con ventana acoplable.
-- [ ] Vincular plugin y proyecto.
+- [x] Crear plugin Luau inicial con ventana acoplable y pegado de paquete JSON.
+- [x] Exportar un paquete JSON versionado desde la web y consumirlo desde el plugin mediante pegado.\n- [ ] Sincronizar proyectos directamente por API entre web y plugin.
 - [ ] Descargar paquetes por lotes.
-- [ ] Construir calles, andenes, zonas verdes y edificios.
-- [ ] Guardar IDs estables para evitar duplicados.
+- [ ] Construir calles, andenes, zonas verdes y edificios desde geometrías OSM (pendiente).
+- [x] Guardar IDs estables por elemento y reemplazar la carpeta existente al reimportar.
 
 ## MVP 0.5 — Transporte público: GTFS estático
 - [x] Importar paquetes GTFS ZIP desde el navegador.
@@ -81,3 +81,12 @@ Portal: https://gtfs.transmilenio.gov.co/
 **Estado observado el 29-11-2026:** el portal mostraba 0 archivos, 0 B y un aviso de mantenimiento. Por tanto, la descarga automática del GTFS estático queda pendiente hasta que el portal publique un ZIP descargable y se pueda validar su enlace y contenido.
 
 La prioridad técnica siguiente es localizar el enlace o mecanismo oficial de descarga del ZIP estático, verificar su estructura y conectar ese archivo al importador existente. No se añadirá ninguna integración de tiempo real.
+
+
+## Integración web → Roblox (primera versión)
+- La web exporta `trasto-bogota.roblox.json` con polígonos, recorridos GTFS visibles y paraderos.
+- El paquete usa coordenadas WGS84, origen local en Bogotá y escala inicial de 1 metro = 1 stud.
+- El plugin `roblox/Trasto/Trasto.plugin.lua` ofrece una ventana acoplable, valida el formato/versionado y crea una carpeta `Workspace/Trasto_Import`.
+- Las rutas se construyen como segmentos, los paraderos como puntos y los polígonos como contornos. Esta primera versión no triangula ni rellena polígonos y no genera edificios/calles OSM todavía.
+- Los IDs estables permiten sustituir la carpeta del elemento al volver a importar, evitando duplicados.
+- El intercambio inicial es por exportación JSON y pegado en el plugin; la sincronización directa web↔plugin y el guardado en la nube siguen pendientes.
