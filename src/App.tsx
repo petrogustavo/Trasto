@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import { parseGtfsZip, type ImportedGtfsRoute, type GtfsStop, type GtfsVariant } from "./lib/gtfs";
+import { parseGtfsZip, type ImportedGtfsRoute, type GtfsStop } from "./lib/gtfs";
 
 type Tool = "select" | "polygon";
 type SavedPolygon = {
