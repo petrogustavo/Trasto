@@ -1,201 +1,183 @@
 import { unzipSync } from "fflate";
 
-export type GtfsRoute = {
-  routeId: string;
-  shortName: string;
-  longName: string;
-  description: string;
-  color: string;
-  routeType: string;
-};
-
-export type GtfsStop = {
-  stopId: string;
-  name: string;
-  code: string;
-  coordinate: [number, number];
-  sequence: number;
-};
-
-export type GtfsVariant = {
-  id: string;
-  label: string;
-  shape: [number, number][];
-  stops: GtfsStop[];
-  tripId: string;
-};
-
-export type ImportedGtfsRoute = {
-  route: GtfsRoute;
-  variants: GtfsVariant[];
-  feedDate: string;
-};
+export type GtfsRoute = { routeId: string; shortName: string; longName: string; description: string; color: string; routeType: string };
+export type GtfsStop = { stopId: string; name: string; code: string; coordinate: [number, number]; sequence: number };
+export type GtfsVariant = { id: string; label: string; headsign: string; shape: [number, number][]; stops: GtfsStop[]; tripId: string; tripCount: number };
+export type ImportedGtfsRoute = { route: GtfsRoute; variants: GtfsVariant[]; feedDate: string };
+export type GtfsFeed = { routes: ImportedGtfsRoute[]; feedDate: string; validFrom: string; validTo: string; warnings: string[] };
 
 type CsvRow = Record<string, string>;
 
-function parseCsv(input: string): CsvRow[] {
-  const text = input.replace(/^\uFEFF/, "");
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = "";
-  let quoted = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
+export function splitCsvLine(line: string): string[] {
+  if (!line.includes('"')) return line.split(",");
+  const out: string[] = [];
+  let cell = "", quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
     if (char === '"') {
-      if (quoted && text[i + 1] === '"') {
-        cell += '"';
-        i += 1;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (char === "," && !quoted) {
-      row.push(cell);
-      cell = "";
-    } else if ((char === "\n" || char === "\r") && !quoted) {
-      if (char === "\r" && text[i + 1] === "\n") i += 1;
-      row.push(cell);
-      if (row.some((value) => value.length > 0)) rows.push(row);
-      row = [];
-      cell = "";
-    } else {
-      cell += char;
+      if (quoted && line[i + 1] === '"') { cell += '"'; i++; } else quoted = !quoted;
+    } else if (char === "," && !quoted) { out.push(cell); cell = ""; } else cell += char;
+  }
+  out.push(cell);
+  return out;
+}
+
+/**
+ * Recorre un CSV por bloques de bytes. stop_times.txt de una ciudad puede pesar cientos de MB:
+ * convertirlo en una sola cadena de texto agotaría la memoria del navegador.
+ */
+export function forEachRow(bytes: Uint8Array, visit: (row: (name: string) => string) => void, chunkSize = 1 << 20) {
+  const decoder = new TextDecoder("utf-8");
+  let header: Map<string, number> | null = null;
+  let pending = "", record = "", quotes = 0;
+  let values: string[] = [];
+  const read = (name: string) => {
+    const index = header!.get(name);
+    return index === undefined ? "" : (values[index] ?? "").trim();
+  };
+  const handle = (line: string) => {
+    for (let i = line.indexOf('"'); i >= 0; i = line.indexOf('"', i + 1)) quotes++;
+    record += record ? `\n${line}` : line;
+    if (quotes % 2) return; // salto de línea dentro de comillas
+    const text = record.endsWith("\r") ? record.slice(0, -1) : record;
+    record = ""; quotes = 0;
+    if (!text) return;
+    values = splitCsvLine(text);
+    if (!header) header = new Map(values.map((v, i) => [v.replace(/^﻿/, "").trim(), i]));
+    else visit(read);
+  };
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    pending += decoder.decode(bytes.subarray(offset, offset + chunkSize), { stream: offset + chunkSize < bytes.length });
+    let start = 0;
+    for (let end = pending.indexOf("\n", start); end >= 0; end = pending.indexOf("\n", start)) {
+      handle(pending.slice(start, end));
+      start = end + 1;
+    }
+    pending = pending.slice(start);
+  }
+  if (pending) handle(pending);
+}
+
+function rows(bytes: Uint8Array, fields: string[]): CsvRow[] {
+  const out: CsvRow[] = [];
+  forEachRow(bytes, (get) => out.push(Object.fromEntries(fields.map((f) => [f, get(f)]))));
+  return out;
+}
+
+export function parseGtfsFiles(files: Record<string, Uint8Array>, onStage: (stage: string) => void = () => {}): GtfsFeed {
+  const find = (name: string) => files[Object.keys(files).find((p) => p.split("/").pop()?.toLowerCase() === name) ?? ""];
+  const required = ["routes.txt", "trips.txt", "stops.txt", "stop_times.txt"];
+  const missing = required.filter((name) => !find(name));
+  if (missing.length) throw new Error(`El ZIP no es un GTFS válido: falta ${missing.join(", ")}.`);
+  const warnings: string[] = [];
+
+  onStage("Leyendo rutas y viajes");
+  const routes = rows(find("routes.txt"), ["route_id", "route_short_name", "route_long_name", "route_desc", "route_color", "route_type"]);
+  type Variant = { routeId: string; direction: string; headsign: string; shapeId: string; trips: string[]; best: string; bestCount: number };
+  const variants = new Map<string, Variant>();
+  const variantOfTrip = new Map<string, Variant>();
+  forEachRow(find("trips.txt"), (get) => {
+    const routeId = get("route_id"), direction = get("direction_id"), headsign = get("trip_headsign"), shapeId = get("shape_id");
+    const key = [routeId, direction, headsign, shapeId].join("\u0001");
+    let variant = variants.get(key);
+    if (!variant) { variant = { routeId, direction, headsign, shapeId, trips: [], best: "", bestCount: -1 }; variants.set(key, variant); }
+    variant.trips.push(get("trip_id"));
+    variantOfTrip.set(get("trip_id"), variant);
+  });
+
+  onStage("Analizando secuencias de paraderos");
+  const stopCounts = new Map<string, number>();
+  forEachRow(find("stop_times.txt"), (get) => { const id = get("trip_id"); stopCounts.set(id, (stopCounts.get(id) ?? 0) + 1); });
+  for (const [tripId, variant] of variantOfTrip) {
+    const count = stopCounts.get(tripId) ?? 0;
+    if (count > variant.bestCount) { variant.bestCount = count; variant.best = tripId; }
+  }
+  const wanted = new Map<string, { stopId: string; sequence: number }[]>();
+  for (const variant of variants.values()) wanted.set(variant.best, []);
+  forEachRow(find("stop_times.txt"), (get) => wanted.get(get("trip_id"))?.push({ stopId: get("stop_id"), sequence: Number(get("stop_sequence")) || 0 }));
+
+  onStage("Leyendo paraderos y trazados");
+  const stops = new Map(rows(find("stops.txt"), ["stop_id", "stop_name", "stop_code", "stop_lat", "stop_lon"]).map((s) => [s.stop_id, s]));
+  const usedShapes = new Set([...variants.values()].map((v) => v.shapeId));
+  const shapes = new Map<string, [number, number, number][]>();
+  const shapesFile = find("shapes.txt");
+  if (shapesFile) forEachRow(shapesFile, (get) => {
+    const id = get("shape_id"), lat = get("shape_pt_lat"), lon = get("shape_pt_lon");
+    if (!usedShapes.has(id) || !lat || !lon || !Number.isFinite(+lat) || !Number.isFinite(+lon)) return;
+    let list = shapes.get(id);
+    if (!list) { list = []; shapes.set(id, list); }
+    list.push([Number(get("shape_pt_sequence")) || 0, +lon, +lat]);
+  });
+  else warnings.push("El feed no incluye shapes.txt: no hay trazados y Trasto no los inventa.");
+
+  const info = find("feed_info.txt") ? rows(find("feed_info.txt"), ["feed_version", "feed_start_date", "feed_end_date"])[0] : undefined;
+  let validFrom = info?.feed_start_date ?? "", validTo = info?.feed_end_date ?? "";
+  const calendar = find("calendar.txt");
+  if (calendar && (!validFrom || !validTo)) {
+    for (const row of rows(calendar, ["start_date", "end_date"])) {
+      if (row.start_date && (!validFrom || row.start_date < validFrom)) validFrom = row.start_date;
+      if (row.end_date && row.end_date > validTo) validTo = row.end_date;
     }
   }
-  if (cell.length || row.length) {
-    row.push(cell);
-    rows.push(row);
-  }
-  if (!rows.length) return [];
+  const feedDate = info?.feed_version || validFrom || "sin versión";
 
-  const headers = rows[0].map((header) => header.trim());
-  return rows.slice(1).map((values) => {
-    const record: CsvRow = {};
-    headers.forEach((header, index) => {
-      record[header] = (values[index] ?? "").trim();
-    });
-    return record;
-  });
-}
+  const byRoute = new Map<string, Variant[]>();
+  for (const v of variants.values()) { const list = byRoute.get(v.routeId); if (list) list.push(v); else byRoute.set(v.routeId, [v]); }
 
-function findFile(files: Record<string, Uint8Array>, name: string): string | undefined {
-  const key = Object.keys(files).find((path) => path.split("/").pop()?.toLowerCase() === name);
-  if (!key) return undefined;
-  return new TextDecoder("utf-8").decode(files[key]);
-}
-
-function numberOrNull(value: string | undefined): number | null {
-  if (value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-export function parseGtfsZip(buffer: ArrayBuffer): ImportedGtfsRoute[] {
-  const files = unzipSync(new Uint8Array(buffer));
-  const routesText = findFile(files, "routes.txt");
-  const tripsText = findFile(files, "trips.txt");
-  const stopsText = findFile(files, "stops.txt");
-  const stopTimesText = findFile(files, "stop_times.txt");
-  const shapesText = findFile(files, "shapes.txt");
-
-  if (!routesText || !tripsText || !stopsText || !stopTimesText) {
-    throw new Error("El ZIP debe contener routes.txt, trips.txt, stops.txt y stop_times.txt.");
-  }
-
-  const feedInfoText = findFile(files, "feed_info.txt");
-  const feedInfo = feedInfoText ? parseCsv(feedInfoText)[0] : undefined;
-  const feedDate = feedInfo?.feed_version || feedInfo?.feed_start_date || "Fecha no indicada en feed_info.txt";
-
-  const routes = parseCsv(routesText);
-  const trips = parseCsv(tripsText);
-  const stops = parseCsv(stopsText);
-  const stopTimes = parseCsv(stopTimesText);
-  const shapes = shapesText ? parseCsv(shapesText) : [];
-
-  const stopById = new Map<string, CsvRow>();
-  stops.forEach((stop) => stopById.set(stop.stop_id, stop));
-
-  const shapesById = new Map<string, [number, number, number][]>();
-  shapes.forEach((point) => {
-    const lat = numberOrNull(point.shape_pt_lat);
-    const lon = numberOrNull(point.shape_pt_lon);
-    if (lat === null || lon === null || !point.shape_id) return;
-    const list = shapesById.get(point.shape_id) ?? [];
-    list.push([Number(point.shape_pt_sequence) || 0, lon, lat]);
-    shapesById.set(point.shape_id, list);
-  });
-
-  const stopTimesByTrip = new Map<string, CsvRow[]>();
-  stopTimes.forEach((time) => {
-    const list = stopTimesByTrip.get(time.trip_id) ?? [];
-    list.push(time);
-    stopTimesByTrip.set(time.trip_id, list);
-  });
-
-  const tripsByRoute = new Map<string, CsvRow[]>();
-  trips.forEach((trip) => {
-    const list = tripsByRoute.get(trip.route_id) ?? [];
-    list.push(trip);
-    tripsByRoute.set(trip.route_id, list);
-  });
-
-  return routes.map((row) => {
+  const parsed = routes.map((row): ImportedGtfsRoute => {
     const route: GtfsRoute = {
       routeId: row.route_id,
       shortName: row.route_short_name || row.route_id,
-      longName: row.route_long_name || "",
-      description: row.route_desc || "",
-      color: /^[0-9a-fA-F]{6}$/.test(row.route_color || "") ? `#${row.route_color}` : "#55a9d5",
-      routeType: row.route_type || "unknown",
+      longName: row.route_long_name,
+      description: row.route_desc,
+      color: /^[0-9a-f]{6}$/i.test(row.route_color) ? `#${row.route_color}` : "#d7263d",
+      routeType: row.route_type,
     };
-
-    const variantsByKey = new Map<string, CsvRow[]>();
-    (tripsByRoute.get(route.routeId) ?? []).forEach((trip) => {
-      const key = [trip.direction_id || "?", trip.trip_headsign || "", trip.shape_id || "sin-trazado"].join("|");
-      const list = variantsByKey.get(key) ?? [];
-      list.push(trip);
-      variantsByKey.set(key, list);
-    });
-
-    const variants: GtfsVariant[] = Array.from(variantsByKey.entries()).map(([key, variantTrips], index) => {
-      const trip = variantTrips[0];
-      const shapePoints = trip.shape_id ? (shapesById.get(trip.shape_id) ?? []) : [];
-      const shape = [...shapePoints]
-        .sort((a, b) => a[0] - b[0])
-        .map((point) => [point[1], point[2]] as [number, number]);
-
-      const representativeTrip = [...variantTrips].sort((a, b) => {
-        return (stopTimesByTrip.get(b.trip_id)?.length ?? 0) - (stopTimesByTrip.get(a.trip_id)?.length ?? 0);
-      })[0];
-      const variantStops: GtfsStop[] = (stopTimesByTrip.get(representativeTrip.trip_id) ?? [])
-        .map((time) => {
-          const stop = stopById.get(time.stop_id);
-          if (!stop) return null;
-          const lat = numberOrNull(stop.stop_lat);
-          const lon = numberOrNull(stop.stop_lon);
-          if (lat === null || lon === null) return null;
-          return {
-            stopId: stop.stop_id,
-            name: stop.stop_name || stop.stop_id,
-            code: stop.stop_code || "",
-            coordinate: [lon, lat],
-            sequence: Number(time.stop_sequence) || 0,
-          };
-        })
-        .filter((stop): stop is GtfsStop => stop !== null)
-        .sort((a, b) => a.sequence - b.sequence);
-
-      const direction = trip.direction_id === "0" ? "Ida" : trip.direction_id === "1" ? "Regreso" : "Variante";
-      const headsign = trip.trip_headsign ? ` · ${trip.trip_headsign}` : "";
-      return {
-        id: `${route.routeId}:${index}:${key}`,
-        label: `${direction}${headsign}`,
-        shape,
-        stops: variantStops,
-        tripId: representativeTrip.trip_id,
-      };
-    });
-
-    return { route, variants, feedDate };
+    const list = (byRoute.get(route.routeId) ?? []).sort((a, b) => b.trips.length - a.trips.length);
+    return {
+      route,
+      feedDate,
+      variants: list.map((v): GtfsVariant => {
+        const shape = (shapes.get(v.shapeId) ?? []).sort((a, b) => a[0] - b[0]).map((p) => [p[1], p[2]] as [number, number]);
+        const sequence = (wanted.get(v.best) ?? []).sort((a, b) => a.sequence - b.sequence).flatMap((item): GtfsStop[] => {
+          const stop = stops.get(item.stopId);
+          if (!stop || !stop.stop_lat || !stop.stop_lon) return [];
+          return [{ stopId: item.stopId, name: stop.stop_name || item.stopId, code: stop.stop_code, coordinate: [+stop.stop_lon, +stop.stop_lat], sequence: item.sequence }];
+        });
+        const direction = v.direction === "0" ? "Ida" : v.direction === "1" ? "Regreso" : "Variante";
+        return {
+          // Estable entre cargas: no depende del orden del archivo.
+          id: [route.routeId, v.direction, v.headsign, v.shapeId].join("|"),
+          label: v.headsign ? `${direction} · ${v.headsign}` : direction,
+          headsign: v.headsign, shape, stops: sequence, tripId: v.best, tripCount: v.trips.length,
+        };
+      }),
+    };
   }).filter((entry) => entry.variants.length > 0);
+  parsed.sort((a, b) => a.route.shortName.localeCompare(b.route.shortName, "es", { numeric: true }));
+  return { routes: parsed, feedDate, validFrom, validTo, warnings };
+}
+
+const WANTED = /(^|\/)(routes|trips|stops|stop_times|shapes|feed_info|calendar)\.txt$/i;
+
+export function parseGtfsZip(buffer: ArrayBuffer, onStage?: (stage: string) => void): GtfsFeed {
+  onStage?.("Descomprimiendo GTFS");
+  return parseGtfsFiles(unzipSync(new Uint8Array(buffer), { filter: (file) => WANTED.test(file.name) }), onStage);
+}
+
+export const normalize = (text: string) => text.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+export function searchRoutes(routes: ImportedGtfsRoute[], query: string, limit = 60) {
+  const term = normalize(query.trim());
+  if (!term) return routes.slice(0, limit);
+  return routes
+    .map((entry) => {
+      const code = normalize(entry.route.shortName);
+      const text = normalize(`${entry.route.longName} ${entry.route.description} ${entry.variants.map((v) => v.headsign).join(" ")}`);
+      return { entry, score: code === term ? 0 : code.startsWith(term) ? 1 : code.includes(term) ? 2 : text.includes(term) ? 3 : 9 };
+    })
+    .filter((r) => r.score < 9)
+    .sort((a, b) => a.score - b.score)
+    .slice(0, limit)
+    .map((r) => r.entry);
 }

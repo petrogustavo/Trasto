@@ -1,746 +1,382 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
-import { parseGtfsZip, type ImportedGtfsRoute, type GtfsStop } from "./lib/gtfs";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import MapView, { type MapHandle } from "./components/MapView.tsx";
+import Profile from "./components/Profile.tsx";
+import { runEngine } from "./lib/engine.ts";
+import { searchRoutes, type GtfsFeed, type GtfsVariant, type ImportedGtfsRoute } from "./lib/gtfs.ts";
+import { MAX_CELLS, SCALES, cellMeters, planCells, voxelMeters, type Plan } from "./lib/plan.ts";
+import { emptyProject, migrateLegacy, type Project, type ProjectRoute } from "./lib/project.ts";
+import { load, save } from "./lib/store.ts";
+import type { BuildResult } from "./workers/protocol.ts";
+import type { LonLat } from "./geo/types.ts";
 
-type Tool = "select" | "polygon";
-type UrbanFeature = GeoJSON.Feature<GeoJSON.Geometry, Record<string, unknown>>;
-type SavedPolygon = {
-  id: string;
-  name: string;
-  coordinates: [number, number][];
-  createdAt: string;
-};
-type SavedTransitRoute = {
-  id: string;
-  gtfsRouteId: string;
-  variantId: string;
-  code: string;
-  longName: string;
-  color: string;
-  variantLabel: string;
-  shape: [number, number][];
-  stops: GtfsStop[];
-  feedDate: string;
-  visible: boolean;
-};
+type Step = "ruta" | "zona" | "ajustes" | "exportar";
+const STEPS: { id: Step; label: string }[] = [
+  { id: "ruta", label: "Ruta" }, { id: "zona", label: "Zona" }, { id: "ajustes", label: "Ajustes" }, { id: "exportar", label: "Exportar" },
+];
+const PROJECT_KEY = "project:v2";
+const FEED_KEY = "gtfs:v2";
+const fmt = new Intl.NumberFormat("es-CO", { maximumFractionDigits: 2 });
 
-const bogota: [number, number] = [-74.0817, 4.6097];
-const STORAGE_KEY = "trasto:bogota:polygons";
-const TRANSIT_STORAGE_KEY = "trasto:bogota:transit";
-const URBAN_STORAGE_KEY = "trasto:bogota:urban";
+const toProjectRoute = (entry: ImportedGtfsRoute, variant: GtfsVariant): ProjectRoute => ({
+  id: variant.id, code: entry.route.shortName, name: entry.route.longName, headsign: variant.label, color: entry.route.color,
+  feedDate: entry.feedDate, shape: variant.shape, stops: variant.stops, visible: true,
+});
 
-function readLocal<T>(key: string): T[] {
-  try {
-    const value = localStorage.getItem(key);
-    return value ? (JSON.parse(value) as T[]) : [];
-  } catch {
-    return [];
+function pointAlong(shape: LonLat[], fraction: number): LonLat {
+  const lengths = shape.slice(1).map((p, i) => Math.hypot(p[0] - shape[i][0], p[1] - shape[i][1]));
+  let rest = fraction * lengths.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < lengths.length; i++) {
+    if (rest <= lengths[i]) {
+      const t = lengths[i] ? rest / lengths[i] : 0;
+      return [shape[i][0] + (shape[i + 1][0] - shape[i][0]) * t, shape[i][1] + (shape[i + 1][1] - shape[i][1]) * t];
+    }
+    rest -= lengths[i];
   }
-}
-
-function saveLocal<T>(key: string, value: T[]) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Browser storage can be unavailable or full; the current session remains usable.
-  }
+  return shape[shape.length - 1];
 }
 
 export default function App() {
-  const mapContainer = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<MapLibreMap | null>(null);
-  const activeToolRef = useRef<Tool>("select");
-  const draftRef = useRef<[number, number][]>([]);
-  const polygonsRef = useRef<SavedPolygon[]>([]);
-  const transitRef = useRef<SavedTransitRoute[]>([]);
-  const [activeTool, setActiveTool] = useState<Tool>("select");
-  const [mapReady, setMapReady] = useState(false);
-  const [layerOpen, setLayerOpen] = useState(true);
-  const [draftCoords, setDraftCoords] = useState<[number, number][]>([]);
-  const [polygons, setPolygons] = useState<SavedPolygon[]>(() => readLocal<SavedPolygon>(STORAGE_KEY));
-  const [transitRoutes, setTransitRoutes] = useState<SavedTransitRoute[]>(() => readLocal<SavedTransitRoute>(TRANSIT_STORAGE_KEY));
-  const [urbanFeatures, setUrbanFeatures] = useState<UrbanFeature[]>(() => readLocal<UrbanFeature>(URBAN_STORAGE_KEY));
-  const [urbanBusy, setUrbanBusy] = useState<string>("");
-  const [showBuildings, setShowBuildings] = useState(true);
-  const [showGreen, setShowGreen] = useState(true);
-  const [showRoads, setShowRoads] = useState(true);
-  const [notice, setNotice] = useState("Explora Bogotá o conecta los datos de transporte para cargar rutas y paraderos.");
-  const [feedRoutes, setFeedRoutes] = useState<ImportedGtfsRoute[]>([]);
-  const [feedDate, setFeedDate] = useState("");
-  const [routeSearch, setRouteSearch] = useState("");
-  const [selectedRouteId, setSelectedRouteId] = useState("");
-  const [selectedVariantId, setSelectedVariantId] = useState("");
-  const [feedBusy, setFeedBusy] = useState(false);
-  const [feedError, setFeedError] = useState("");
-  const [transitFolderOpen, setTransitFolderOpen] = useState(true);
-  const [openRouteFolders, setOpenRouteFolders] = useState<Record<string, boolean>>({});
-  const [openStopFolders, setOpenStopFolders] = useState<Record<string, boolean>>({});
+  const map = useRef<MapHandle>(null);
+  const [project, setProject] = useState<Project>(emptyProject);
+  const [loaded, setLoaded] = useState(false);
+  const [feed, setFeed] = useState<GtfsFeed | null>(null);
+  const [step, setStep] = useState<Step>("ruta");
+  const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
+  const [routeId, setRouteId] = useState("");
+  const [variantId, setVariantId] = useState("");
+  const [focusId, setFocusId] = useState("");
+  const [drawing, setDrawing] = useState(false);
+  const [draft, setDraft] = useState<LonLat[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [relief, setRelief] = useState(false);
+  const [busy, setBusy] = useState<{ text: string; ratio: number | null } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [profile, setProfile] = useState<{ id: string; data: { km: number; meters: number }[] } | null>(null);
+  const [result, setResult] = useState<BuildResult | null>(null);
 
-  polygonsRef.current = polygons;
-  transitRef.current = transitRoutes;
+  useEffect(() => {
+    void (async () => {
+      setProject((await load<Project>(PROJECT_KEY)) ?? migrateLegacy());
+      setFeed((await load<GtfsFeed>(FEED_KEY)) ?? null);
+      setLoaded(true);
+    })();
+  }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(() => void save(PROJECT_KEY, project).then((ok) => {
+      if (!ok) setNotice({ text: "El navegador no permitió guardar el proyecto. Se perderá al cerrar.", error: true });
+    }), 300);
+    return () => clearTimeout(timer);
+  }, [project, loaded]);
 
-  const selectedFeedRoute = feedRoutes.find((entry) => entry.route.routeId === selectedRouteId);
-  const selectedVariant = selectedFeedRoute?.variants.find((variant) => variant.id === selectedVariantId);
-  const filteredFeedRoutes = useMemo(() => {
-    const term = routeSearch.trim().toLocaleLowerCase();
-    if (!term) return feedRoutes.slice(0, 30);
-    return feedRoutes.filter(({ route }) =>
-      route.shortName.toLocaleLowerCase().includes(term) ||
-      route.longName.toLocaleLowerCase().includes(term) ||
-      route.description.toLocaleLowerCase().includes(term),
-    ).slice(0, 50);
-  }, [feedRoutes, routeSearch]);
+  const { settings } = project;
+  const ledgerKey = String(settings.metersPerStud);
+  const built = useMemo(() => new Set(project.ledger[ledgerKey]?.full ?? []), [project.ledger, ledgerKey]);
 
-  const changeTool = (tool: Tool) => {
-    activeToolRef.current = tool;
-    setActiveTool(tool);
-    if (tool === "polygon") {
-      mapRef.current?.doubleClickZoom.disable();
-      setNotice("Haz clic sobre el mapa para añadir vértices. Doble clic para terminar.");
-    } else {
-      mapRef.current?.doubleClickZoom.enable();
-      setNotice("Modo selección. Tus polígonos permanecen guardados en este navegador.");
-    }
+  const planned = useMemo((): { plan: Plan | null; error: string } => {
+    const polygons = project.sectors.filter((s) => s.active).map((s) => s.coordinates);
+    if (drawing && draft.length > 2) polygons.push(draft);
+    if (!polygons.length) return { plan: null, error: "" };
+    try { return { plan: planCells(polygons, settings.metersPerStud, settings.contextRing), error: "" }; }
+    catch (error) { return { plan: null, error: (error as Error).message }; }
+  }, [project.sectors, draft, drawing, settings.metersPerStud, settings.contextRing]);
+  const plan = planned.plan;
+  const newCells = plan ? plan.cells.filter(([x, z]) => !built.has(`${x}_${z}`)).length : 0;
+  const side = cellMeters(settings.metersPerStud);
+  const area = plan ? (plan.cells.length * side * side) / 1e6 : 0;
+  const pendingContext = useMemo(() => {
+    if (!plan) return [];
+    if (!settings.onlyMissing) return plan.context;
+    const done = new Set([...(project.ledger[ledgerKey]?.context ?? []), ...built]);
+    return plan.context.filter(([x, z]) => !done.has(`${x}_${z}`));
+  }, [plan, settings.onlyMissing, project.ledger, ledgerKey, built]);
+  const emitted = plan ? (settings.onlyMissing ? newCells : plan.cells.length) + pendingContext.length : 0;
+  const tooBig = !!plan && plan.cells.length + plan.context.length > MAX_CELLS;
+
+  const entry = feed?.routes.find((r) => r.route.routeId === routeId);
+  const variant = entry?.variants.find((v) => v.id === variantId);
+  const preview = useMemo(() => (entry && variant && !project.routes.some((r) => r.id === variant.id) ? toProjectRoute(entry, variant) : null), [entry, variant, project.routes]);
+  const matches = useMemo(() => (feed ? searchRoutes(feed.routes, deferredQuery) : []), [feed, deferredQuery]);
+  const focus = preview ?? project.routes.find((r) => r.id === focusId) ?? null;
+
+  useEffect(() => {
+    if (!focus || focus.shape.length < 2) { setProfile(null); return; }
+    let alive = true;
+    setProfile(null);
+    runEngine<{ km: number; meters: number }[]>({ type: "profile", shape: focus.shape })
+      .then((data) => alive && setProfile({ id: focus.id, data }))
+      .catch((error: Error) => alive && setNotice({ text: `Relieve no disponible: ${error.message}`, error: true }));
+    return () => { alive = false; };
+  }, [focus?.id]);
+
+  const importZip = async (buffer: ArrayBuffer) => {
+    const parsed = await runEngine<GtfsFeed>({ type: "gtfs", buffer }, (stage) => setBusy({ text: stage, ratio: null }));
+    setFeed(parsed);
+    setRouteId(""); setVariantId("");
+    const stored = await save(FEED_KEY, parsed);
+    const today = new Date().toISOString().slice(0, 10).replaceAll("-", "");
+    const expired = parsed.validTo && parsed.validTo < today ? " Atención: la vigencia del feed ya terminó." : "";
+    setNotice({ text: `GTFS cargado: ${parsed.routes.length} rutas.${expired}${stored ? "" : " No se pudo guardar; tendrás que cargarlo de nuevo."} ${parsed.warnings.join(" ")}`, error: !!expired });
   };
 
-  const updateDraft = (coords: [number, number][]) => {
-    draftRef.current = coords;
-    setDraftCoords(coords);
+  const guard = async (text: string, task: () => Promise<void>) => {
+    setBusy({ text, ratio: null }); setNotice(null);
+    try { await task(); } catch (error) { setNotice({ text: (error as Error).message, error: true }); }
+    finally { setBusy(null); }
   };
 
-  const finishPolygon = () => {
-    const coords = [...draftRef.current];
-    if (coords.length < 3) {
-      setNotice("Un polígono necesita al menos 3 puntos. Añade más vértices.");
-      return;
+  const downloadOfficial = () => guard("Consultando el portal oficial", async () => {
+    const response = await fetch("/api/gtfs?download=1", { cache: "no-store" });
+    if (!response.ok || !(response.headers.get("content-type") ?? "").includes("zip")) {
+      const status = (await response.json().catch(() => ({}))) as { message?: string };
+      throw new Error(status.message ?? `La API respondió HTTP ${response.status}.`);
     }
-    const name = window.prompt("Nombre para este polígono:", `POLIGONO_${String(polygonsRef.current.length + 1).padStart(3, "0")}`);
-    if (name === null) return;
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setNotice("El polígono necesita un nombre.");
-      return;
-    }
-    const polygon: SavedPolygon = {
-      id: crypto.randomUUID(),
-      name: trimmed,
-      coordinates: coords,
-      createdAt: new Date().toISOString(),
+    setBusy({ text: "Descargando GTFS oficial", ratio: null });
+    await importZip(await response.arrayBuffer());
+  });
+
+  const addRoute = () => {
+    if (!preview) return;
+    setProject((p) => ({ ...p, routes: [...p.routes, preview] }));
+    setFocusId(preview.id);
+    setRouteId(""); setVariantId(""); setQuery("");
+  };
+
+  const chooseVariant = (target: ImportedGtfsRoute, id: string) => {
+    setRouteId(target.route.routeId);
+    setVariantId(id);
+    const chosen = target.variants.find((v) => v.id === id);
+    if (chosen) map.current?.fit(chosen.shape.length ? chosen.shape : chosen.stops.map((s) => s.coordinate));
+  };
+
+  const startDrawing = () => { setStep("zona"); setEditingId(null); setDraft([]); setDrawing(true); setRelief(false); };
+  const cancelDrawing = () => { setDrawing(false); setDraft([]); };
+  const finishDrawing = useCallback(() => {
+    if (draft.length < 3) return;
+    setProject((p) => ({ ...p, sectors: [...p.sectors, { id: crypto.randomUUID(), name: `Sector ${p.sectors.length + 1}`, coordinates: draft, active: true }] }));
+    setDrawing(false); setDraft([]);
+  }, [draft]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement).tagName === "INPUT") return;
+      if (event.key === "Escape") { cancelDrawing(); setEditingId(null); }
+      if (!drawing) return;
+      if (event.key === "Enter") finishDrawing();
+      if (event.key === "Backspace" || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z")) { event.preventDefault(); setDraft((d) => d.slice(0, -1)); }
     };
-    const next = [...polygonsRef.current, polygon];
-    setPolygons(next);
-    saveLocal(STORAGE_KEY, next);
-    updateDraft([]);
-    changeTool("select");
-    setNotice(`“${trimmed}” guardado en este navegador.`);
-  };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawing, finishDrawing]);
 
-  const importUrbanArea = async (polygon: SavedPolygon) => {
-    setUrbanBusy(polygon.id);
-    try {
-      const response = await fetch("/api/osm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ polygon: polygon.coordinates }),
-      });
-      const result = await response.json() as { features?: UrbanFeature[]; message?: string; counts?: Record<string, number> };
-      if (!response.ok || !Array.isArray(result.features)) throw new Error(result.message || "No se pudieron consultar los datos de OpenStreetMap.");
-      const incoming = result.features;
-      const ids = new Set(incoming.map((feature) => String(feature.id ?? feature.properties?.id ?? "")));
-      const retained = urbanFeatures.filter((feature) => !ids.has(String(feature.id ?? feature.properties?.id ?? "")));
-      const next = [...retained, ...incoming];
-      setUrbanFeatures(next);
-      saveLocal(URBAN_STORAGE_KEY, next);
-      const bounds = polygon.coordinates.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(polygon.coordinates[0], polygon.coordinates[0]));
-      mapRef.current?.fitBounds(bounds, { padding: 90, maxZoom: 17, duration: 650 });
-      const count = incoming.length;
-      setNotice(count ? `Entorno OSM importado: ${count} elementos para “${polygon.name}”. ${result.counts ? Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") : ""}` : "OpenStreetMap no devolvió elementos para esta zona.");
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Error consultando OpenStreetMap.");
-    } finally {
-      setUrbanBusy("");
-    }
-  };
+  const patchSector = (id: string, patch: Partial<Project["sectors"][number]>) => setProject((p) => ({ ...p, sectors: p.sectors.map((s) => (s.id === id ? { ...s, ...patch } : s)) }));
+  const setting = <K extends keyof Project["settings"]>(key: K, value: Project["settings"][K]) => { setResult(null); setProject((p) => ({ ...p, settings: { ...p.settings, [key]: value } })); };
 
-  const removePolygon = (id: string) => {
-    const next = polygonsRef.current.filter((polygon) => polygon.id !== id);
-    setPolygons(next);
-    saveLocal(STORAGE_KEY, next);
-    setNotice("Polígono eliminado del almacenamiento local.");
-  };
-
-  const loadGtfsBuffer = (buffer: ArrayBuffer, sourceLabel: string) => {
-    const parsed = parseGtfsZip(buffer);
-    if (!parsed.length) throw new Error("El paquete GTFS no contiene rutas con viajes asociados.");
-    setFeedRoutes(parsed);
-    setFeedDate(parsed[0]?.feedDate ?? "Fecha no indicada");
-    setSelectedRouteId("");
-    setSelectedVariantId("");
-    setRouteSearch(sourceLabel === "official" || sourceLabel === "online" ? "688" : "");
-    setNotice(`Datos GTFS cargados: ${parsed.length} rutas. Busca y añade las que necesites.`);
-  };
-
-  const loadOnlineGtfs = async () => {
-    setFeedBusy(true);
-    setFeedError("");
-    try {
-      const response = await fetch("/api/gtfs?download=1", { cache: "no-store" });
-      const contentType = response.headers.get("content-type") || "";
-      if (!response.ok || !contentType.includes("application/zip")) {
-        const status = await response.json().catch(() => ({})) as { message?: string };
-        throw new Error(status.message || "El GTFS estático oficial no está disponible para descarga en este momento.");
-      }
-      loadGtfsBuffer(await response.arrayBuffer(), "official");
-      setNotice("GTFS estático oficial descargado e importado automáticamente desde TransMilenio.");
-    } catch (error) {
-      setFeedError(error instanceof Error ? error.message : "No se pudo descargar el GTFS oficial.");
-    } finally {
-      setFeedBusy(false);
-    }
-  };
-
-  const addSelectedRoute = () => {
-    if (!selectedFeedRoute || !selectedVariant) return;
-    const exists = transitRef.current.some((item) => item.gtfsRouteId === selectedFeedRoute.route.routeId && item.variantId === selectedVariant.id);
-    if (exists) {
-      setNotice(`La variante ${selectedFeedRoute.route.shortName} ya está en la carpeta de transporte.`);
-      return;
-    }
-    const saved: SavedTransitRoute = {
-      id: crypto.randomUUID(),
-      gtfsRouteId: selectedFeedRoute.route.routeId,
-      variantId: selectedVariant.id,
-      code: selectedFeedRoute.route.shortName,
-      longName: selectedFeedRoute.route.longName,
-      color: selectedFeedRoute.route.color,
-      variantLabel: selectedVariant.label,
-      shape: selectedVariant.shape,
-      stops: selectedVariant.stops,
-      feedDate: selectedFeedRoute.feedDate,
-      visible: true,
-    };
-    const next = [...transitRef.current, saved];
-    setTransitRoutes(next);
-    saveLocal(TRANSIT_STORAGE_KEY, next);
-    setOpenRouteFolders((current) => ({ ...current, [saved.id]: true }));
-    setNotice(`Ruta ${saved.code} añadida con ${saved.shape.length} puntos de trazado y ${saved.stops.length} paraderos.`);
-  };
-
-  const updateTransit = (next: SavedTransitRoute[]) => {
-    setTransitRoutes(next);
-    saveLocal(TRANSIT_STORAGE_KEY, next);
-  };
-
-  const focusRoute = (route: SavedTransitRoute) => {
-    const points = route.shape.length ? route.shape : route.stops.map((stop) => stop.coordinate);
-    if (!points.length) return;
-    const bounds = points.reduce(
-      (current, point) => current.extend(point),
-      new maplibregl.LngLatBounds(points[0], points[0]),
-    );
-    mapRef.current?.fitBounds(bounds, { padding: 90, maxZoom: 16, duration: 700 });
-  };
-
-  const focusStop = (stop: GtfsStop) => {
-    const map = mapRef.current;
-    if (!map) return;
-    map.flyTo({ center: stop.coordinate, zoom: 17, duration: 650 });
-    new maplibregl.Popup({ closeButton: true, offset: 12 })
-      .setLngLat(stop.coordinate)
-      .setText(stop.code ? `${stop.name} · ${stop.code}` : stop.name)
-      .addTo(map);
-  };
-
-  const goToBogota = () => mapRef.current?.flyTo({ center: bogota, zoom: 12, duration: 900 });
-
-  const exportForRoblox = () => {
-    const features: Record<string, unknown>[] = [];
-    polygons.forEach((polygon) => {
-      const ring = [...polygon.coordinates, polygon.coordinates[0]];
-      features.push({
-        id: `polygon:${polygon.id}`,
-        type: "polygon",
-        name: polygon.name,
-        color: "#91c95b",
-        coordinates: [ring],
-        properties: { source: "Trasto polygon", createdAt: polygon.createdAt },
-      });
-    });
-    urbanFeatures.forEach((feature) => {
-      const geometry = feature.geometry;
-      const properties = feature.properties ?? {};
-      const featureType = String(properties.trastoType ?? "urban");
-      const geometryCoordinates = geometry.type === "Polygon" || geometry.type === "LineString" || geometry.type === "Point" ? geometry.coordinates : null;
-      if (!geometryCoordinates) return;
-      features.push({
-        id: String(feature.id ?? properties.id ?? crypto.randomUUID()),
-        type: featureType,
-        name: String(properties.name ?? featureType),
-        color: String(properties.color ?? "#9aa7b2"),
-        coordinates: geometryCoordinates,
-        properties,
-      });
-    });
-    transitRoutes.filter((route) => route.visible).forEach((route) => {
-      if (route.shape.length >= 2) {
-        features.push({
-          id: `route:${route.id}`,
-          type: "route",
-          name: `Ruta ${route.code} - ${route.variantLabel}`,
-          color: route.color,
-          coordinates: route.shape,
-          properties: { routeCode: route.code, feedDate: route.feedDate, gtfsRouteId: route.gtfsRouteId },
-        });
-      }
-      route.stops.forEach((stop) => features.push({
-        id: `stop:${route.id}:${stop.stopId}`,
-        type: "stop",
-        name: stop.name,
-        color: route.color,
-        coordinates: stop.coordinate,
-        properties: { stopId: stop.stopId, stopCode: stop.code, routeCode: route.code },
-      }));
-    });
-    if (!features.length) {
-      setNotice("Añade polígonos o rutas visibles antes de exportar a Roblox.");
-      return;
-    }
-    const payload = {
-      format: "trasto-roblox",
-      version: 1,
-      project: { name: "Bogotá", city: "Bogotá", country: "Colombia" },
-      coordinateSystem: "WGS84",
-      scale: { metersPerStud: 1 },
-      origin: bogota,
-      attribution: ["© OpenStreetMap contributors", "GTFS estático de TransMilenio (cuando aplique)"],
-      exportedAt: new Date().toISOString(),
-      featureCount: features.length,
-      features,
-    };
-    const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
-    const objectUrl = URL.createObjectURL(blob);
+  const download = (json: string) => {
+    const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
     const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = "trasto-bogota.roblox.json";
+    link.href = url;
+    link.download = `trasto-bogota-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.json`;
     link.click();
-    URL.revokeObjectURL(objectUrl);
-    setNotice(`Paquete de Roblox exportado: ${features.length} elementos. Pégalo en el plugin Trasto de Roblox Studio.`);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
-
-  useEffect(() => {
-    if (!mapContainer.current || mapRef.current) return;
-
-    const map = new maplibregl.Map({
-      container: mapContainer.current,
-      center: bogota,
-      zoom: 12,
-      minZoom: 3,
-      maxZoom: 19,
-      attributionControl: false,
-      style: {
-        version: 8,
-        sources: {
-          osm: {
-            type: "raster",
-            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-            tileSize: 256,
-            attribution: "© OpenStreetMap contributors",
-          },
-        },
-        layers: [{
-          id: "osm",
-          type: "raster",
-          source: "osm",
-          paint: {
-            "raster-saturation": -0.82,
-            "raster-contrast": 0.12,
-            "raster-brightness-min": 0.08,
-            "raster-brightness-max": 0.78,
-          },
-        }],
+  const generate = () => guard("Preparando", async () => {
+    if (!plan) return;
+    setResult(null);
+    const previous = project.ledger[ledgerKey] ?? { full: [], context: [] };
+    const output = await runEngine<BuildResult>({
+      type: "build",
+      request: {
+        cells: plan.cells,
+        context: pendingContext,
+        builtCells: settings.onlyMissing ? [...built] : [],
+        routes: project.routes.filter((r) => r.visible).map(({ visible: _visible, ...route }) => route),
+        options: { metersPerStud: settings.metersPerStud, buildings: settings.buildings, laneMarkings: settings.laneMarkings, estimateSidewalks: settings.estimateSidewalks },
       },
-    });
+    }, (text, done, total) => setBusy({ text: total > 1 ? `${text} (${done}/${total})` : text, ratio: total > 1 ? done / total : null }));
+    setResult(output);
+    download(output.json);
+    setProject((p) => ({ ...p, ledger: { ...p.ledger, [ledgerKey]: {
+      full: [...new Set([...previous.full, ...output.fullKeys])], context: [...new Set([...previous.context, ...output.contextKeys])],
+    } } }));
+  });
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "bottom-right");
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-left");
-
-    map.on("load", () => {
-      map.addSource("trasto-polygons", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
-      });
-      map.addLayer({
-        id: "trasto-polygons-fill",
-        type: "fill",
-        source: "trasto-polygons",
-        filter: ["==", ["geometry-type"], "Polygon"],
-        paint: { "fill-color": "#a5e65a", "fill-opacity": 0.18 },
-      });
-      map.addLayer({
-        id: "trasto-polygons-line",
-        type: "line",
-        source: "trasto-polygons",
-        paint: { "line-color": "#b5f36d", "line-width": 2.5, "line-dasharray": [2, 1] },
-      });
-      map.addLayer({
-        id: "trasto-polygons-points",
-        type: "circle",
-        source: "trasto-polygons",
-        filter: ["==", ["geometry-type"], "Point"],
-        paint: { "circle-radius": 5, "circle-color": "#c5ff7a", "circle-stroke-width": 2, "circle-stroke-color": "#182111" },
-      });
-      map.addSource("trasto-urban", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-      map.addLayer({ id: "urban-green", type: "fill", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "green"], paint: { "fill-color": "#70a96a", "fill-opacity": 0.38 } });
-      map.addLayer({ id: "urban-water", type: "fill", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "water"], paint: { "fill-color": "#4b9dc4", "fill-opacity": 0.48 } });
-      map.addLayer({ id: "urban-buildings", type: "fill-extrusion", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "building"], paint: { "fill-extrusion-color": "#a9b5bf", "fill-extrusion-height": ["coalesce", ["to-number", ["get", "heightMeters"]], 8], "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.78 } });
-      map.addLayer({ id: "urban-roads", type: "line", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "road"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#e0c89b", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1, 17, 5], "line-opacity": 0.88 } });
-      map.addLayer({ id: "urban-sidewalks", type: "line", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "sidewalk"], layout: { "line-cap": "round" }, paint: { "line-color": "#c6cbd0", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1, 18, 3], "line-dasharray": [1.5, 1] } });
-      map.addSource("trasto-transit", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
-      });
-      map.addLayer({
-        id: "trasto-transit-lines",
-        type: "line",
-        source: "trasto-transit",
-        filter: ["==", ["geometry-type"], "LineString"],
-        layout: { "line-cap": "round", "line-join": "round" },
-        paint: {
-          "line-color": ["get", "color"],
-          "line-width": ["interpolate", ["linear"], ["zoom"], 10, 2, 15, 5],
-          "line-opacity": 0.92,
-        },
-      });
-      map.addLayer({
-        id: "trasto-transit-stops",
-        type: "circle",
-        source: "trasto-transit",
-        filter: ["==", ["geometry-type"], "Point"],
-        paint: {
-          "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 16, 6],
-          "circle-color": ["get", "color"],
-          "circle-stroke-color": "#ffffff",
-          "circle-stroke-width": 1.5,
-        },
-      });
-      map.addLayer({
-        id: "trasto-transit-stop-labels",
-        type: "symbol",
-        source: "trasto-transit",
-        filter: ["==", ["geometry-type"], "Point"],
-        minzoom: 15,
-        layout: {
-          "text-field": ["get", "label"],
-          "text-size": 10,
-          "text-offset": [0, 1.25],
-          "text-anchor": "top",
-          "text-optional": true,
-        },
-        paint: {
-          "text-color": "#ffffff",
-          "text-halo-color": "#17202a",
-          "text-halo-width": 1.5,
-        },
-      });
-      setMapReady(true);
-    });
-
-    map.on("click", (event) => {
-      if (activeToolRef.current !== "polygon") return;
-      const next: [number, number][] = [...draftRef.current, [event.lngLat.lng, event.lngLat.lat]];
-      draftRef.current = next;
-      setDraftCoords(next);
-      setNotice(`${next.length} vértice(s). Doble clic para cerrar y guardar el polígono.`);
-    });
-
-    map.on("dblclick", (event) => {
-      if (activeToolRef.current !== "polygon") return;
-      event.preventDefault();
-      finishPolygon();
-    });
-
-    mapRef.current = map;
-    return () => {
-      map.remove();
-      mapRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const source = map.getSource("trasto-polygons") as maplibregl.GeoJSONSource | undefined;
-    if (!source) return;
-
-    const features: GeoJSON.Feature[] = polygons.map((polygon) => ({
-      type: "Feature",
-      properties: { id: polygon.id, name: polygon.name, saved: true },
-      geometry: { type: "Polygon", coordinates: [[...polygon.coordinates, polygon.coordinates[0]]] },
-    }));
-    if (draftCoords.length >= 2) {
-      features.push({
-        type: "Feature",
-        properties: { draft: true },
-        geometry: draftCoords.length >= 3
-          ? { type: "Polygon", coordinates: [[...draftCoords, draftCoords[0]]] }
-          : { type: "LineString", coordinates: draftCoords },
-      });
-    }
-    draftCoords.forEach((coordinate, index) => {
-      features.push({
-        type: "Feature",
-        properties: { vertex: index + 1 },
-        geometry: { type: "Point", coordinates: coordinate },
-      });
-    });
-    source.setData({ type: "FeatureCollection", features });
-  }, [polygons, draftCoords, mapReady]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const source = map.getSource("trasto-transit") as maplibregl.GeoJSONSource | undefined;
-    if (!source) return;
-    const features: GeoJSON.Feature[] = [];
-    transitRoutes.filter((route) => route.visible).forEach((route) => {
-      if (route.shape.length >= 2) {
-        features.push({
-          type: "Feature",
-          properties: { routeId: route.id, code: route.code, color: route.color },
-          geometry: { type: "LineString", coordinates: route.shape },
-        });
-      }
-      route.stops.forEach((stop) => {
-        features.push({
-          type: "Feature",
-          properties: {
-            routeId: route.id,
-            stopId: stop.stopId,
-            name: stop.name,
-            color: route.color,
-            label: stop.code || stop.stopId,
-          },
-          geometry: { type: "Point", coordinates: stop.coordinate },
-        });
-      });
-    });
-    source.setData({ type: "FeatureCollection", features });
-  }, [transitRoutes, mapReady]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const source = map.getSource("trasto-urban") as maplibregl.GeoJSONSource | undefined;
-    source?.setData({ type: "FeatureCollection", features: urbanFeatures });
-  }, [urbanFeatures, mapReady]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    for (const [id, visible] of [["urban-buildings", showBuildings], ["urban-green", showGreen], ["urban-roads", showRoads], ["urban-sidewalks", showRoads], ["urban-water", showGreen]] as const) {
-      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
-    }
-  }, [showBuildings, showGreen, showRoads, mapReady]);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && activeToolRef.current === "polygon") {
-        draftRef.current = [];
-        updateDraft([]);
-        changeTool("select");
-        setNotice("Dibujo cancelado.");
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && draftRef.current.length) {
-        event.preventDefault();
-        const next = draftRef.current.slice(0, -1);
-        draftRef.current = next;
-        updateDraft(next);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  const forget = () => {
+    if (!window.confirm("¿Olvidar las celdas exportadas con esta escala? La próxima exportación incluirá todo otra vez.")) return;
+    setProject((p) => { const ledger = { ...p.ledger }; delete ledger[ledgerKey]; return { ...p, ledger }; });
+  };
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <a className="brand" href="/" aria-label="Trasto inicio">
-          <span className="brand-mark">T</span><span>trasto</span><span className="brand-tag">CITY BUILDER</span>
-        </a>
-        <div className="topbar-center">
-          <span className="project-dot" /><span className="project-name">Bogotá, Colombia</span>
-          <span className="topbar-separator">/</span><span className="muted">Proyecto local</span>
-        </div>
-        <div className="topbar-actions">
-          <span className="connection"><i /> {mapReady ? "Mapa conectado" : "Conectando mapa"}</span>
-          <button className="button button-primary export-button" type="button" onClick={exportForRoblox}>↗ Exportar a Roblox</button>
-        </div>
-      </header>
+    <div className="app">
+      <MapView ref={map} drawing={drawing} draft={draft} onDraft={setDraft} onFinish={finishDrawing} sectors={project.sectors} editingId={editingId}
+        onSectorEdit={(id, coordinates) => patchSector(id, { coordinates })} routes={project.routes} preview={preview} plan={plan} built={built}
+        metersPerStud={settings.metersPerStud} relief={relief} />
 
-      <section className="workspace">
-        <aside className="sidebar">
-          <div className="sidebar-heading">
-            <div><span className="eyebrow">ESPACIO DE TRABAJO</span><h1>Explorador</h1></div>
-            <button className="icon-button" title="Volver a Bogotá" onClick={goToBogota}>⌖</button>
-          </div>
+      <div className="map-tools">
+        <button className={relief ? "on" : ""} aria-pressed={relief} onClick={() => setRelief(!relief)}>Relieve 3D</button>
+        <button onClick={() => map.current?.home()}>Bogotá</button>
+      </div>
 
-          <div className="search-box">
-            <span>⌕</span><input aria-label="Buscar lugar" placeholder="Búsqueda geográfica (próximamente)" disabled /><kbd>⌘ K</kbd>
-          </div>
-
-          <div className="section-label">PROYECTO</div>
-          <div className="project-card">
-            <span className="project-icon">⌂</span>
-            <span className="project-card-copy"><strong>Bogotá</strong><small>Colombia · EPSG:4326</small></span>
-            <span className="chevron">›</span>
-          </div>
-          <div className="workspace-stats">
-            <div><strong>{polygons.length}</strong><span>Polígonos</span></div>
-            <div><strong>{transitRoutes.length}</strong><span>Rutas</span></div>
-            <div><strong>{urbanFeatures.length}</strong><span>Elementos OSM</span></div>
-          </div>
-
-          <div className="section-row">
-            <span className="section-label">CAPAS DEL MAPA</span>
-            <button className="text-button" onClick={() => setLayerOpen(!layerOpen)}>{layerOpen ? "Ocultar" : "Mostrar"}</button>
-          </div>
-          {layerOpen && <div className="layer-list">
-            <label className="layer-item"><input type="checkbox" defaultChecked disabled /><span className="layer-swatch roads" /><span><strong>Mapa base</strong><small>OpenStreetMap</small></span></label>
-            <label className="layer-item"><input type="checkbox" checked={showBuildings} onChange={(event) => setShowBuildings(event.target.checked)} /><span className="layer-swatch buildings" /><span><strong>Edificios</strong><small>Huella y altura disponible</small></span></label>
-            <label className="layer-item"><input type="checkbox" checked={showGreen} onChange={(event) => setShowGreen(event.target.checked)} /><span className="layer-swatch green" /><span><strong>Zonas verdes y agua</strong><small>OpenStreetMap</small></span></label>
-            <label className="layer-item"><input type="checkbox" checked={showRoads} onChange={(event) => setShowRoads(event.target.checked)} /><span className="layer-swatch roads" /><span><strong>Calles y andenes</strong><small>Vías y caminos etiquetados</small></span></label>
-          </div>}
-
-          <div className="sidebar-divider" />
-          <div className="section-row">
-            <span className="section-label">POLÍGONOS</span><span className="count-pill">{polygons.length}</span>
-          </div>
-          {polygons.length === 0 && draftCoords.length === 0 ? (
-            <button className="empty-state" type="button" onClick={() => changeTool("polygon")}>
-              <span className="empty-icon">⬡</span><strong>Sin polígonos todavía</strong>
-              <small>Dibuja una manzana o sector de Bogotá para comenzar.</small><span className="empty-action">＋ Crear polígono</span>
+      <aside className="panel">
+        <header className="panel-head">
+          <div className="logo" aria-hidden="true"><i /><i /><i /></div>
+          <div><h1>Trasto</h1><p>Constructor geográfico de Bogotá</p></div>
+        </header>
+        <nav className="steps">
+          {STEPS.map((s, i) => (
+            <button key={s.id} className={step === s.id ? "current" : ""} aria-current={step === s.id ? "step" : undefined} onClick={() => setStep(s.id)}>
+              <b>{i + 1}</b>{s.label}
             </button>
-          ) : (
-            <div className="polygon-list">
-              {polygons.map((polygon) => (
-                <div className="polygon-item" key={polygon.id}>
-                  <button className="polygon-focus" onClick={() => mapRef.current?.fitBounds(
-                    polygon.coordinates.reduce((bounds, point) => bounds.extend(point), new maplibregl.LngLatBounds(polygon.coordinates[0], polygon.coordinates[0])),
-                    { padding: 70, maxZoom: 17 },
-                  )}>
-                    <span className="polygon-symbol">⬡</span><span><strong>{polygon.name}</strong><small>{polygon.coordinates.length} vértices</small></span>
-                  </button>
-                  <button className="urban-load-button" title={`Importar entorno OSM de ${polygon.name}`} disabled={urbanBusy === polygon.id} onClick={() => void importUrbanArea(polygon)}>{urbanBusy === polygon.id ? "…" : "OSM"}</button>
-                  <button className="delete-polygon" title={`Eliminar ${polygon.name}`} onClick={() => removePolygon(polygon.id)}>×</button>
-                </div>
-              ))}
-              {draftCoords.length > 0 && <div className="draft-status">Dibujo en curso · {draftCoords.length} puntos</div>}
-              <button className="add-polygon" onClick={() => changeTool("polygon")}>＋ Nuevo polígono</button>
-            </div>
-          )}
+          ))}
+        </nav>
 
-          <div className="urban-summary"><strong>Entorno urbano</strong><span>{urbanFeatures.length} elementos descargados</span><small>Selecciona “OSM” en una zona dibujada para cargar edificios, vías, andenes, zonas verdes y agua.</small></div>
-          <div className="sidebar-divider" />
-          <div className="section-row">
-            <span className="section-label">TRANSPORTE PÚBLICO</span><span className="count-pill">{transitRoutes.length}</span>
-          </div>
-          <div className="transit-import">
-            <button className="import-gtfs-button online-feed-button" type="button" onClick={() => void loadOnlineGtfs()} disabled={feedBusy}>
-              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Descargar GTFS oficial automáticamente"}
-            </button>
-            <div className="feed-source-meta"><span className="live-indicator" /> Fuente oficial · gtfs.transmilenio.gov.co</div>
-            {feedDate && <small className="feed-date">Datos: {feedDate}</small>}
-            {feedError && <div className="feed-error">{feedError}</div>}
-          </div>
-
-          {feedRoutes.length > 0 && (
-            <div className="route-picker">
-              <label htmlFor="route-search">Buscar ruta del GTFS</label>
-              <input id="route-search" value={routeSearch} onChange={(event) => setRouteSearch(event.target.value)} placeholder="Ej. 688" />
-              <div className="route-results">
-                {filteredFeedRoutes.map(({ route }) => (
-                  <button key={route.routeId} className={selectedRouteId === route.routeId ? "route-result selected" : "route-result"} onClick={() => {
-                    setSelectedRouteId(route.routeId);
-                    const entry = feedRoutes.find((item) => item.route.routeId === route.routeId);
-                    setSelectedVariantId(entry?.variants[0]?.id ?? "");
-                  }}>
-                    <span className="route-color" style={{ background: route.color }} />
-                    <span><strong>{route.shortName}</strong><small>{route.longName || "Nombre no informado"}</small></span>
-                  </button>
-                ))}
-                {filteredFeedRoutes.length === 0 && <small className="no-results">No hay coincidencias para ese código en el archivo.</small>}
-              </div>
-              {selectedFeedRoute && <>
-                <label htmlFor="route-variant">Variante / sentido</label>
-                <select id="route-variant" value={selectedVariantId} onChange={(event) => setSelectedVariantId(event.target.value)}>
-                  {selectedFeedRoute.variants.map((variant) => <option key={variant.id} value={variant.id}>{variant.label}</option>)}
-                </select>
-                {selectedVariant && <div className="variant-summary">
-                  <span>{selectedVariant.shape.length} puntos de trazado</span><span>{selectedVariant.stops.length} paraderos</span>
-                  {selectedVariant.shape.length < 2 && <small>Este viaje no trae geometría shape; Trasto no inventará una línea.</small>}
-                </div>}
-                <button className="add-polygon add-route-button" disabled={!selectedVariant} onClick={addSelectedRoute}>＋ Añadir al mapa y carpeta</button>
-              </>}
-            </div>
-          )}
-
-          <div className="transit-tree">
-            <button className="tree-folder-root" onClick={() => setTransitFolderOpen(!transitFolderOpen)}>
-              <span>{transitFolderOpen ? "▾" : "▸"}</span><span className="folder-icon">▣</span><strong> SITP · GTFS importado</strong>
-              <span className="tree-count">{transitRoutes.length}</span>
-            </button>
-            {transitFolderOpen && transitRoutes.map((route) => (
-              <div className="tree-route" key={route.id}>
-                <div className="tree-route-row">
-                  <button className="tree-toggle" onClick={() => setOpenRouteFolders((current) => ({ ...current, [route.id]: !current[route.id] }))}>{openRouteFolders[route.id] ? "▾" : "▸"}</button>
-                  <span className="folder-icon">📁</span>
-                  <button className="tree-route-name" onClick={() => focusRoute(route)}><strong>{route.code}</strong><small>{route.variantLabel}</small></button>
-                  <input aria-label={`Mostrar ruta ${route.code}`} type="checkbox" checked={route.visible} onChange={(event) => updateTransit(transitRef.current.map((item) => item.id === route.id ? { ...item, visible: event.target.checked } : item))} />
-                  <button className="delete-polygon tree-delete" title="Quitar ruta" onClick={() => updateTransit(transitRef.current.filter((item) => item.id !== route.id))}>×</button>
-                </div>
-                {openRouteFolders[route.id] && <div className="tree-children">
-                  <button className="tree-child" onClick={() => focusRoute(route)}><span className="route-line-icon" style={{ background: route.color }} /> Trazado <small>{route.shape.length ? `${route.shape.length} pts` : "No disponible"}</small></button>
-                  <button className="tree-child" onClick={() => setOpenStopFolders((current) => ({ ...current, [route.id]: !current[route.id] }))}><span className="stop-icon">●</span> Paraderos <small>{route.stops.length}</small><span>{openStopFolders[route.id] ? "▾" : "▸"}</span></button>
-                  {openStopFolders[route.id] && route.stops.map((stop) => (
-                    <button className="tree-stop" key={stop.stopId + stop.sequence} onClick={() => focusStop(stop)}>
-                      <span className="stop-marker">●</span><span>{stop.name}</span>
-                    </button>
+        <div className="panel-body">
+          {step === "ruta" && <>
+            {!feed ? (
+              <section className="card">
+                <h2>Cargar el GTFS de TransMilenio</h2>
+                <p>Trasto lee rutas, trazados y paraderos del GTFS estático oficial.</p>
+                <button className="primary" disabled={!!busy} onClick={() => void downloadOfficial()}>Descargar del portal oficial</button>
+              </section>
+            ) : (
+              <>
+                <input className="search" type="search" placeholder="Busca por código, nombre o destino" value={query} aria-label="Buscar ruta" onChange={(e) => { setQuery(e.target.value); setRouteId(""); setVariantId(""); }} />
+                <ul className="results">
+                  {matches.map((item) => (
+                    <li key={item.route.routeId} className={item.route.routeId === routeId ? "open" : ""}>
+                      <button onClick={() => chooseVariant(item, item.variants[0].id)}>
+                        <span className="badge" style={{ background: item.route.color }}>{item.route.shortName}</span>
+                        <span className="grow">{item.route.longName || item.variants[0].headsign}</span>
+                        <small>{item.variants.length} var.</small>
+                      </button>
+                      {item.route.routeId === routeId && <div className="variants">
+                        {item.variants.map((v) => (
+                          <label key={v.id}>
+                            <input type="radio" name="variant" checked={v.id === variantId} onChange={() => chooseVariant(item, v.id)} />
+                            <span>{v.label}<small>{v.stops.length} paraderos · {v.tripCount} viajes{v.shape.length ? "" : " · sin trazado"}</small></span>
+                          </label>
+                        ))}
+                        <button className="primary" disabled={!preview} onClick={addRoute}>{preview ? "Añadir al proyecto" : "Ya está en el proyecto"}</button>
+                      </div>}
+                    </li>
                   ))}
-                  <div className="tree-source">Fuente GTFS · {route.feedDate}</div>
-                </div>}
-              </div>
-            ))}
-            {transitRoutes.length === 0 && <div className="tree-empty">Descarga el GTFS oficial para buscar rutas y añadirlas al mapa.</div>}
-          </div>
-
-          <div className="sidebar-footer">
-            <div className="source-status"><span className="status-dot" /><span>Cartografía © OpenStreetMap</span></div>
-            <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">Atribución OSM ↗</a>
-            <a href="https://www.transmilenio.gov.co/" target="_blank" rel="noreferrer">Datos de TransMilenio ↗</a>
-            <a href="https://gtfs.transmilenio.gov.co/" target="_blank" rel="noreferrer">Portal oficial GTFS ↗</a>
-            <a href="https://datosabiertos.bogota.gov.co/dataset/especificacion-gtfs-general-transport-feed-specification-sitp" target="_blank" rel="noreferrer">Licencia y datos abiertos ↗</a>
-          </div>
-        </aside>
-
-        <section className="map-workspace">
-          <div className="map-toolbar">
-            <div className="tool-group">
-              <button className={activeTool === "select" ? "tool active" : "tool"} onClick={() => changeTool("select")} title="Seleccionar">↖ <span>Seleccionar</span></button>
-              <button className={activeTool === "polygon" ? "tool active" : "tool"} onClick={() => changeTool("polygon")} title="Dibujar polígono">⬡ <span>Polígono</span></button>
-              {activeTool === "polygon" && <>
-                <button className="tool" onClick={() => updateDraft(draftRef.current.slice(0, -1))} disabled={!draftCoords.length}>↶ <span>Deshacer punto</span></button>
-                <button className="tool" onClick={finishPolygon} disabled={draftCoords.length < 3}>✓ <span>Terminar</span></button>
-                <button className="tool" onClick={() => { updateDraft([]); changeTool("select"); }}>× <span>Cancelar</span></button>
-              </>}
+                  {!matches.length && <li className="empty">Ninguna ruta coincide con “{query}”.</li>}
+                </ul>
+              </>
+            )}
+            <div className="feed-line">
+              {feed && <span>Feed {feed.feedDate}{feed.validTo ? ` · vigente hasta ${feed.validTo}` : ""}</span>}
+              {feed && <button className="link" disabled={!!busy} onClick={() => void downloadOfficial()}>Actualizar</button>}
+              <label className="link">Cargar ZIP oficial desde mi equipo
+                <input type="file" accept=".zip,application/zip" hidden disabled={!!busy} onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void guard("Leyendo archivo", async () => importZip(await file.arrayBuffer()));
+                }} />
+              </label>
             </div>
-            <div className="map-toolbar-right"><span className="map-coordinate">Bogotá · Colombia</span><span className="zoom-label">{mapReady ? "Mapa listo" : "Cargando mapa..."}</span></div>
-          </div>
-          <div className={activeTool === "polygon" ? "map-canvas drawing" : "map-canvas"} ref={mapContainer} />
-          <div className="map-hint"><span className="hint-icon">i</span>{notice}</div>
-          <div className="map-legend"><span className="legend-dot" /> OpenStreetMap <span className="legend-divider" /> Rutas SITP <span className="legend-divider" /> MapLibre GL</div>
-        </section>
-      </section>
-    </main>
+            {project.routes.length > 0 && <section>
+              <h2>Rutas del proyecto</h2>
+              <ul className="items">
+                {project.routes.map((r) => (
+                  <li key={r.id} className={r.id === focusId ? "selected" : ""}>
+                    <input type="checkbox" aria-label={`Incluir ruta ${r.code}`} checked={r.visible} onChange={(e) => setProject((p) => ({ ...p, routes: p.routes.map((x) => (x.id === r.id ? { ...x, visible: e.target.checked } : x)) }))} />
+                    <button className="grow" onClick={() => { setFocusId(r.id); setRouteId(""); setVariantId(""); map.current?.fit(r.shape); }}>
+                      <span className="badge" style={{ background: r.color }}>{r.code}</span><span>{r.headsign}</span>
+                    </button>
+                    <button className="remove" aria-label={`Quitar ruta ${r.code}`} onClick={() => setProject((p) => ({ ...p, routes: p.routes.filter((x) => x.id !== r.id) }))}>×</button>
+                  </li>
+                ))}
+              </ul>
+              <button className="primary" onClick={startDrawing}>Marcar la zona a calcar</button>
+            </section>}
+            {!project.routes.length && <button className="secondary" onClick={startDrawing}>Dibujar una zona sin ruta</button>}
+          </>}
+
+          {step === "zona" && <>
+            <section className="card">
+              <h2>{drawing ? `Dibujando · ${draft.length} puntos` : "Selecciona el territorio"}</h2>
+              <p>{drawing ? "Haz clic para añadir puntos alrededor del tramo. Cierra tocando el primer punto o con Enter. Retroceso deshace y Esc cancela." : "Traza un polígono sobre el tramo que quieres construir. Puedes usar varios sectores a la vez."}</p>
+              {drawing
+                ? <div className="row"><button className="primary" disabled={draft.length < 3} onClick={finishDrawing}>Cerrar polígono</button><button className="secondary" disabled={!draft.length} onClick={() => setDraft(draft.slice(0, -1))}>Deshacer</button><button className="secondary" onClick={cancelDrawing}>Cancelar</button></div>
+                : <button className="primary" onClick={startDrawing}>Dibujar polígono</button>}
+            </section>
+            {project.sectors.length > 0 && <ul className="items">
+              {project.sectors.map((s) => (
+                <li key={s.id}>
+                  <input type="checkbox" aria-label={`Usar ${s.name}`} checked={s.active} onChange={(e) => patchSector(s.id, { active: e.target.checked })} />
+                  <input className="name" value={s.name} aria-label="Nombre del sector" onFocus={() => map.current?.fit(s.coordinates)} onChange={(e) => patchSector(s.id, { name: e.target.value })} />
+                  <button className={editingId === s.id ? "mini on" : "mini"} onClick={() => { cancelDrawing(); setEditingId(editingId === s.id ? null : s.id); map.current?.fit(s.coordinates); }}>{editingId === s.id ? "Listo" : "Editar"}</button>
+                  <button className="remove" aria-label={`Eliminar ${s.name}`} onClick={() => { setEditingId(null); setProject((p) => ({ ...p, sectors: p.sectors.filter((x) => x.id !== s.id) })); }}>×</button>
+                </li>
+              ))}
+            </ul>}
+            {editingId && <p className="hint">Arrastra los puntos. Los puntos azules claros crean un vértice; clic derecho lo borra.</p>}
+            {planned.error && <p className="warn">{planned.error}</p>}
+          </>}
+
+          {step === "ajustes" && <>
+            <section>
+              <h2>Escala</h2>
+              <div className="options">
+                {SCALES.map((s) => (
+                  <label key={s.value} className={settings.metersPerStud === s.value ? "picked" : ""}>
+                    <input type="radio" name="scale" checked={settings.metersPerStud === s.value} onChange={() => setting("metersPerStud", s.value)} />
+                    <span><strong>{s.label}</strong><small>{s.hint}</small></span>
+                  </label>
+                ))}
+              </div>
+              <p className="hint">Usa una sola escala por lugar de Roblox. Con esta, cada punto de terreno cubre {fmt.format(voxelMeters(settings.metersPerStud))} m y cada celda {fmt.format(side)} m de lado.</p>
+            </section>
+            <section>
+              <h2>Contenido</h2>
+              <label className="check"><input type="checkbox" checked={settings.buildings} onChange={(e) => setting("buildings", e.target.checked)} /><span>Edificios<small>Altura de OSM; si falta, se estima y queda marcada</small></span></label>
+              <label className="check"><input type="checkbox" checked={settings.laneMarkings} onChange={(e) => setting("laneMarkings", e.target.checked)} /><span>Líneas de carril<small>Solo en vías cuyo número de carriles está en OSM</small></span></label>
+              <label className="check"><input type="checkbox" checked={settings.estimateSidewalks} onChange={(e) => setting("estimateSidewalks", e.target.checked)} /><span>Andenes estimados<small>Para calles urbanas sin dato de andén</small></span></label>
+              <label className="field"><span>Paisaje alrededor<small>Celdas de solo relieve, sin ciudad</small></span>
+                <select value={settings.contextRing} onChange={(e) => setting("contextRing", Number(e.target.value))}>
+                  {[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n === 0 ? "Sin anillo" : `${n} celda${n > 1 ? "s" : ""}`}</option>)}
+                </select>
+              </label>
+            </section>
+          </>}
+
+          {step === "exportar" && <>
+            <label className="check"><input type="checkbox" checked={settings.onlyMissing} onChange={(e) => setting("onlyMissing", e.target.checked)} /><span>Generar solo lo que falta<small>Las celdas ya exportadas no se repiten; las rutas nuevas sí se trazan sobre ellas</small></span></label>
+            {built.size > 0 && <button className="link" onClick={forget}>Olvidar las {built.size} celdas exportadas</button>}
+            {planned.error && <p className="warn">{planned.error}</p>}
+            {tooBig && <p className="warn">Máximo {MAX_CELLS} celdas por archivo. Reduce la zona, el anillo o usa otra escala.</p>}
+            <button className="primary big" disabled={!plan || tooBig || !!busy || drawing} onClick={() => void generate()}>Generar y descargar</button>
+            {!plan && <p className="hint">Primero dibuja o activa un sector en el paso Zona.</p>}
+            {result && <section className="card success">
+              <h2>Archivo generado</h2>
+              {result.stats.cells + result.stats.contextCells === 0 && <p><b>No hay terreno nuevo.</b> El archivo solo añade rutas y paraderos sobre lo ya construido.</p>}
+              <p>{result.stats.cells} celdas de ciudad, {result.stats.contextCells} de paisaje, {result.stats.buildings} edificios, {result.stats.routes} rutas y {result.stats.stops} paraderos.</p>
+              {result.stats.skippedTunnels > 0 && <p>Se omitieron {result.stats.skippedTunnels} tramos en túnel.</p>}
+              {result.stats.bridgeSegments > 0 && <p>La altura de los puentes es estimada: los datos no la incluyen.</p>}
+              <button className="secondary" onClick={() => download(result.json)}>Descargar otra vez</button>
+              <p>En Roblox Studio: abre el plugin Trasto y pulsa <b>Elegir archivo</b>.</p>
+            </section>}
+          </>}
+        </div>
+
+        <footer className="summary">
+          <div><strong>{plan ? fmt.format(area) : "—"}</strong><span>km² de ciudad</span></div>
+          <div><strong>{plan ? plan.cells.length : "—"}</strong><span>celdas</span></div>
+          <div><strong>{plan ? newCells : "—"}</strong><span>nuevas</span></div>
+          <div><strong>{plan ? `${fmt.format(emitted * 0.012)}+` : "—"}</strong><span>MB aprox.</span></div>
+        </footer>
+        {(busy || notice) && <div className={`status ${notice?.error ? "error" : ""}`} role="status">
+          <span>{busy ? busy.text : notice?.text}</span>
+          {!busy && <button aria-label="Cerrar aviso" onClick={() => setNotice(null)}>×</button>}
+          {busy && <i style={busy.ratio === null ? undefined : { width: `${busy.ratio * 100}%`, animation: "none" }} />}
+        </div>}
+      </aside>
+
+      {plan && <div className="legend"><span><i className="new" />Por generar</span><span><i className="built" />Ya exportada</span>{plan.context.length > 0 && <span><i className="context" />Paisaje</span>}</div>}
+      {focus && profile?.id === focus.id && !drawing && <Profile data={profile.data} color={focus.color} onHover={(f) => map.current?.marker(f === null ? null : pointAlong(focus.shape, f))} />}
+    </div>
   );
 }

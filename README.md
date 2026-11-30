@@ -1,70 +1,62 @@
 # Trasto
 
-**Trasto** es una herramienta para digitalizar sectores de ciudades reales y convertirlos en escenarios 3D dentro de Roblox Studio.
+**Constructor geográfico de una Bogotá digital en Roblox.** Eliges una ruta del GTFS de TransMilenio, marcas a mano el territorio y Trasto lo construye en Roblox Studio sobre el relieve real.
 
-El primer objetivo es Bogotá, Colombia.
+## Flujo
 
-## Objetivo del producto
+1. **Ruta:** carga el GTFS estático oficial, busca por código, nombre o destino y elige la variante. Verás el recorrido, los paraderos y su perfil de elevación.
+2. **Zona:** dibuja uno o varios polígonos. La zona se ajusta a una rejilla global de celdas.
+3. **Ajustes:** escala (0,28 m por stud por defecto), edificios, carriles, andenes y anillo de paisaje.
+4. **Exportar:** descarga el paquete `.json`.
+5. **Roblox Studio:** plugin Trasto → *Elegir archivo* → *Construir*.
 
-1. Explorar Bogotá en un visor geográfico.
-2. Consultar calles, edificios, zonas verdes y transporte desde fuentes abiertas.
-3. Dibujar y guardar polígonos geográficos.
-4. Preparar geometrías con una escala coherente en metros y studs.
-5. Enviar paquetes al plugin de Roblox Studio.
-6. Construir calles, andenes, zonas verdes, edificios y rutas como objetos organizados.
-7. Recordar importaciones para evitar duplicados y permitir actualizaciones.
+Una segunda ruta o zona **solo genera las celdas que faltan**. Su hilo y sus paraderos sí se añaden sobre lo ya construido.
 
-## Fuentes y tecnologías
+## Qué se construye
 
-- **OpenStreetMap:** cartografía y datos geográficos, con atribución ODbL.
-- **MapLibre GL JS:** visor cartográfico.
-- **Overpass API:** consultas de elementos OSM, respetando límites y políticas de uso.
-- **React + TypeScript + Vite:** aplicación web.
-- **Cloudflare Workers, D1 y R2:** API, metadatos y paquetes.
-- **Roblox Studio + Luau:** plugin y construcción 3D.
+| Elemento | Cómo |
+|---|---|
+| Relieve | Terrain de Roblox con ocupación fraccionaria, una sola superficie continua |
+| Calzadas, andenes, ciclorrutas | Material del propio Terrain. La rasante se suaviza a lo largo del eje y la sección es plana. Sin cuñas |
+| Pasto, bosque, agua | `Grass`, `LeafyGrass`, `Water` según OSM (incluye multipolígonos) |
+| Edificios | Muros verticales desde la cota más baja bajo la huella; cubierta en losas alineadas con las fachadas |
+| Carriles | Piezas delgadas que siguen la pendiente, solo si OSM declara `lanes` |
+| Rutas | Hilo de neón soldado con `WeldConstraint`, un tramo por celda |
+| Paraderos | Poste, señal y nombre; únicos por `stop_id` |
 
-No se utiliza CARTO.
+```
+Workspace/Trasto
+├── Sectores/Celda_x_z/{Edificios, Marcas_viales, Puentes_altura_estimada}
+└── Transporte
+    ├── Rutas/<código - destino>/Tramo_<celda>
+    └── Paraderos/<nombre [id]>
+```
 
-## Principios
+## Fuentes
 
-- La geometría importada procede de datos vectoriales, no de capturas del mapa.
-- La escala inicial propuesta es 1 metro real = 1 stud, configurable por proyecto.
-- Cada elemento conserva su identificador y procedencia.
-- Las importaciones son incrementales y no duplican elementos.
-- Los datos faltantes se identifican; no se inventan como datos reales.
-- Las alturas estimadas se distinguen de las alturas verificadas.
-- Se respetan las licencias y atribuciones de cada fuente.
+- Cartografía: OpenStreetMap vía Overpass (ODbL).
+- Elevación: [Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (Mapzen/Tilezen) en AWS, codificación Terrarium.
+- Transporte: solo GTFS **estático** de TransMilenio (<https://gtfs.transmilenio.gov.co/>). Si el portal no publica el ZIP, puedes cargar desde tu equipo el ZIP oficial que ya tengas. No hay datos en tiempo real.
 
-## Estado
+## Límites conocidos
 
-**Prototipo funcional en desarrollo.** La web permite explorar Bogotá, dibujar polígonos, importar rutas GTFS disponibles y exportar un paquete JSON. El plugin inicial de Roblox Studio convierte esos elementos en geometría básica dentro de Workspace.
+Lee [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#límites). Lo principal: el relieve global es de baja resolución (~30 m en origen), las alturas de puentes son estimadas, los túneles se omiten y el resultado todavía debe revisarse visualmente en Roblox Studio.
 
-## Desarrollo local
+## Desarrollo
 
-Requisitos: Node.js 20 o superior y npm.
+Node.js 22 o superior.
 
 ```bash
 npm install
-npm run dev
+npm run dev          # interfaz (sin /api)
+npm run build
+npx wrangler dev     # interfaz compilada + API del Worker
+npm test             # motor geográfico, GTFS y Worker
+npm run test:plugin  # plugin con API de Roblox simulada (requiere liblua5.4)
 ```
 
-## Estructura prevista
+El despliegue usa `wrangler.jsonc`: Worker `trasto`, estáticos en `dist/` y API en `worker/`.
 
-- `src/map`: visor y capas cartográficas.
-- `src/editor`: herramientas de dibujo y edición.
-- `src/projects`: proyectos y polígonos.
-- `src/services`: clientes de API y fuentes de datos.
-- `workers/api`: backend Cloudflare.
-- `roblox/Trasto`: plugin Luau.
-- `docs`: arquitectura, datos y decisiones técnicas.
+## Atribución
 
-## Plugin de Roblox Studio\n\nEl código del plugin está en `roblox/Trasto/Trasto.plugin.lua`. Consulta `roblox/Trasto/README.md` para instalarlo. El plugin consume paquetes JSON exportados desde la web y organiza rutas, paraderos y elementos urbanos por categorías. Construye calles/andenes como segmentos y edificios como perímetros verticales con altura informada o estimada.\n\n## Atribución
-
-© OpenStreetMap contributors. Los datos de OpenStreetMap se distribuyen bajo la Open Database License (ODbL). Consulta https://www.openstreetmap.org/copyright.
-
-
-## Constructor urbano y plugin Roblox
-
-Dibuja una zona y pulsa **OSM** para consultar edificios, calles, andenes/caminos, zonas verdes y agua mediante Overpass API. La descarga está limitada a polígonos de hasta 4 km² por consulta. Las geometrías y etiquetas se guardan localmente y se incluyen al exportar el paquete `trasto-roblox`.
-
-El plugin organiza los elementos en `Workspace/Trasto_Import` por categorías y conserva IDs OSM/GTFS. Los edificios se representan con sus perímetros y altura cuando OSM la informa; si falta, se usa una altura visual estimada y queda marcada como tal. Vías y recorridos se construyen como segmentos. La versión actual no genera todavía mallas trianguladas sólidas para huellas cóncavas, interiores de edificios ni sincronización web-en-vivo.
+© OpenStreetMap contributors (ODbL). Elevación: Terrain Tiles (Mapzen/Tilezen; fuentes y atribuciones en <https://github.com/tilezen/joerd/blob/master/docs/attribution.md>). GTFS: TRANSMILENIO S.A.
