@@ -62,3 +62,13 @@
 - [ ] Sincronización de proyectos y capas en Cloudflare D1/R2.
 
 **Fuente conectada actualmente:** GTFS estático `GTFS_20260929.zip`, publicado el 29-09-2026 e indexado por Transitland. No es GTFS-Realtime ni garantiza que los cambios operativos posteriores a esa fecha estén reflejados. La página de Datos de Colombia sirve como referencia funcional, no como API de la que dependa Trasto.
+
+
+## Corrección de fuente GTFS oficial
+
+- [x] Retirada la descarga estática desde Transitland como fuente de Trasto.
+- [x] El endpoint `/api/gtfs` consulta `https://gtfs.transmilenio.gov.co/` y devuelve el estado de disponibilidad del portal oficial.
+- [x] La interfaz diferencia la consulta de disponibilidad de la importación manual de un ZIP.
+- [ ] Cuando el portal publique archivos, identificar y validar el enlace de descarga estática y el esquema de sus feeds Realtime antes de importarlos.
+
+**Estado observado el 29-11-2026:** el portal muestra 0 archivos, 0 B y aviso de mantenimiento para la información GTFS en tiempo real. No se debe afirmar que Trasto ya descarga rutas o posiciones en vivo desde esa fuente mientras siga así.
