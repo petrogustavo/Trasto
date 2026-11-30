@@ -31,6 +31,8 @@ export default function App() {
   const [layerOpen, setLayerOpen] = useState(true);
   const [draftCoords, setDraftCoords] = useState<[number, number][]>([]);
   const [polygons, setPolygons] = useState<SavedPolygon[]>(readPolygons);
+  const polygonsRef = useRef<SavedPolygon[]>(polygons);
+  polygonsRef.current = polygons;
   const [notice, setNotice] = useState("Explora Bogotá o selecciona Polígono para comenzar a dibujar.");
 
   const changeTool = (tool: Tool) => {
@@ -56,7 +58,7 @@ export default function App() {
       setNotice("Un polígono necesita al menos 3 puntos. Añade más vértices.");
       return;
     }
-    const name = window.prompt("Nombre para este polígono:", `POLIGONO_${String(polygons.length + 1).padStart(3, "0")}`);
+    const name = window.prompt("Nombre para este polígono:", `POLIGONO_${String(polygonsRef.current.length + 1).padStart(3, "0")}`);
     if (name === null) {
       setNotice("Dibujo cancelado. Puedes continuar editando el área.");
       return;
@@ -72,7 +74,7 @@ export default function App() {
       coordinates: coords,
       createdAt: new Date().toISOString(),
     };
-    const next = [...polygons, polygon];
+    const next = [...polygonsRef.current, polygon];
     setPolygons(next);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     updateDraft([]);
@@ -107,10 +109,6 @@ export default function App() {
             tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
             tileSize: 256,
             attribution: "© OpenStreetMap contributors",
-          },
-          "trasto-polygons": {
-            type: "geojson",
-            data: { type: "FeatureCollection", features: [] },
           },
         },
         layers: [
@@ -178,7 +176,7 @@ export default function App() {
       map.remove();
       mapRef.current = null;
     };
-  }, [polygons]);
+  }, []);
 
   useEffect(() => {
     const map = mapRef.current;
