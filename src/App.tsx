@@ -77,7 +77,7 @@ export default function App() {
         </div>
         <div className="topbar-actions">
           <span className="connection"><i /> Mapa conectado</span>
-          <button className="button button-primary" type="button" onClick={() => window.alert("El guardado de proyectos se habilitará en la siguiente etapa.")}>Guardar proyecto</button>
+          <button className="button button-primary" type="button" disabled title="Guardado de proyectos: próxima etapa">Guardar proyecto</button>
         </div>
       </header>
 
@@ -93,7 +93,7 @@ export default function App() {
 
           <div className="search-box">
             <span>⌕</span>
-            <input aria-label="Buscar lugar" placeholder="Buscar calles, barrios..." />
+            <input aria-label="Buscar lugar" placeholder="Búsqueda geográfica: próxima etapa" disabled />
             <kbd>⌘ K</kbd>
           </div>
 
@@ -109,9 +109,9 @@ export default function App() {
             <button className="text-button" onClick={() => setLayerOpen(!layerOpen)}>{layerOpen ? "Ocultar" : "Mostrar"}</button>
           </div>
           {layerOpen && <div className="layer-list">
-            <label className="layer-item"><input type="checkbox" defaultChecked /><span className="layer-swatch roads" /><span><strong>Calles y vías</strong><small>OpenStreetMap</small></span></label>
+            <label className="layer-item"><input type="checkbox" defaultChecked disabled /><span className="layer-swatch roads" /><span><strong>Calles y vías</strong><small>OpenStreetMap</small></span></label>
             <label className="layer-item"><input type="checkbox" defaultChecked /><span className="layer-swatch buildings" /><span><strong>Edificios</strong><small>OpenStreetMap</small></span></label>
-            <label className="layer-item"><input type="checkbox" /><span className="layer-swatch green" /><span><strong>Zonas verdes</strong><small>OpenStreetMap</small></span></label>
+            <label className="layer-item"><input type="checkbox" disabled /><span className="layer-swatch green" /><span><strong>Zonas verdes</strong><small>OpenStreetMap</small></span></label>
             <label className="layer-item"><input type="checkbox" /><span className="layer-swatch transit" /><span><strong>Transporte público</strong><small>GTFS · Próximamente</small></span></label>
           </div>}
 
