@@ -10,10 +10,13 @@
 - [ ] Definir proveedor de teselas adecuado para producción según sus condiciones de uso.
 
 ## MVP 0.2 — Digitalización
-- [ ] Dibujar polígonos sobre el mapa.
-- [ ] Editar y eliminar vértices.
-- [ ] Validar geometrías.
-- [ ] Guardar polígonos y proyectos.
+- [x] Dibujar polígonos sobre el mapa mediante clics y doble clic.
+- [x] Deshacer el último vértice y cancelar el dibujo.
+- [x] Guardar polígonos en el almacenamiento local del navegador.
+- [x] Listar, enfocar y eliminar polígonos guardados.
+- [ ] Editar vértices de polígonos ya guardados.
+- [ ] Validar geometrías (autointersecciones, anillos y área).
+- [ ] Guardar polígonos y proyectos en Cloudflare D1.
 - [ ] Consultar elementos OSM dentro de un polígono.
 
 ## MVP 0.3 — Motor geográfico
@@ -35,7 +38,7 @@
 - [ ] Recordar rutas y polígonos digitalizados.
 - [ ] Comparar versiones y previsualizar actualizaciones.
 
-## Decisiones de datos
+## Estado de implementación actual\n\nEl visor y el dibujo básico están implementados en la rama `main`. Los polígonos se guardan únicamente en el navegador donde se dibujan; todavía no se sincronizan con Cloudflare ni con Roblox Studio. La consulta vectorial de OSM, la búsqueda y la importación 3D siguen pendientes.\n\n## Decisiones de datos
 - CARTO no forma parte de la arquitectura.
 - OpenStreetMap es la fuente inicial de datos y cartografía.
 - Las teselas estándar de OpenStreetMap sirven para desarrollo y pruebas ligeras; antes de producción se debe elegir un proveedor de teselas compatible con el uso previsto o alojar una infraestructura propia.
