@@ -542,6 +542,11 @@ export default function App() {
             <span className="project-card-copy"><strong>Bogotá</strong><small>Colombia · EPSG:4326</small></span>
             <span className="chevron">›</span>
           </div>
+          <div className="workspace-stats">
+            <div><strong>{polygons.length}</strong><span>Polígonos</span></div>
+            <div><strong>{transitRoutes.length}</strong><span>Rutas</span></div>
+            <div><strong>{transitRoutes.reduce((total, route) => total + route.stops.length, 0)}</strong><span>Paraderos</span></div>
+          </div>
 
           <div className="section-row">
             <span className="section-label">CAPAS DEL MAPA</span>
