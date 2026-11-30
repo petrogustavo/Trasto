@@ -3,6 +3,7 @@ import maplibregl, { type Map as MapLibreMap } from "maplibre-gl";
 import { parseGtfsZip, type ImportedGtfsRoute, type GtfsStop } from "./lib/gtfs";
 
 type Tool = "select" | "polygon";
+type UrbanFeature = GeoJSON.Feature<GeoJSON.Geometry, Record<string, unknown>>;
 type SavedPolygon = {
   id: string;
   name: string;
@@ -26,6 +27,7 @@ type SavedTransitRoute = {
 const bogota: [number, number] = [-74.0817, 4.6097];
 const STORAGE_KEY = "trasto:bogota:polygons";
 const TRANSIT_STORAGE_KEY = "trasto:bogota:transit";
+const URBAN_STORAGE_KEY = "trasto:bogota:urban";
 
 function readLocal<T>(key: string): T[] {
   try {
@@ -57,6 +59,11 @@ export default function App() {
   const [draftCoords, setDraftCoords] = useState<[number, number][]>([]);
   const [polygons, setPolygons] = useState<SavedPolygon[]>(() => readLocal<SavedPolygon>(STORAGE_KEY));
   const [transitRoutes, setTransitRoutes] = useState<SavedTransitRoute[]>(() => readLocal<SavedTransitRoute>(TRANSIT_STORAGE_KEY));
+  const [urbanFeatures, setUrbanFeatures] = useState<UrbanFeature[]>(() => readLocal<UrbanFeature>(URBAN_STORAGE_KEY));
+  const [urbanBusy, setUrbanBusy] = useState<string>("");
+  const [showBuildings, setShowBuildings] = useState(true);
+  const [showGreen, setShowGreen] = useState(true);
+  const [showRoads, setShowRoads] = useState(true);
   const [notice, setNotice] = useState("Explora Bogotá o conecta los datos de transporte para cargar rutas y paraderos.");
   const [feedRoutes, setFeedRoutes] = useState<ImportedGtfsRoute[]>([]);
   const [feedDate, setFeedDate] = useState("");
@@ -126,6 +133,33 @@ export default function App() {
     updateDraft([]);
     changeTool("select");
     setNotice(`“${trimmed}” guardado en este navegador.`);
+  };
+
+  const importUrbanArea = async (polygon: SavedPolygon) => {
+    setUrbanBusy(polygon.id);
+    try {
+      const response = await fetch("/api/osm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ polygon: polygon.coordinates }),
+      });
+      const result = await response.json() as { features?: UrbanFeature[]; message?: string; counts?: Record<string, number> };
+      if (!response.ok || !Array.isArray(result.features)) throw new Error(result.message || "No se pudieron consultar los datos de OpenStreetMap.");
+      const incoming = result.features;
+      const ids = new Set(incoming.map((feature) => String(feature.id ?? feature.properties?.id ?? "")));
+      const retained = urbanFeatures.filter((feature) => !ids.has(String(feature.id ?? feature.properties?.id ?? "")));
+      const next = [...retained, ...incoming];
+      setUrbanFeatures(next);
+      saveLocal(URBAN_STORAGE_KEY, next);
+      const bounds = polygon.coordinates.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(polygon.coordinates[0], polygon.coordinates[0]));
+      mapRef.current?.fitBounds(bounds, { padding: 90, maxZoom: 17, duration: 650 });
+      const count = incoming.length;
+      setNotice(count ? `Entorno OSM importado: ${count} elementos para “${polygon.name}”. Alturas reales y estimadas quedan diferenciadas.` : "OpenStreetMap no devolvió elementos para esta zona.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Error consultando OpenStreetMap.");
+    } finally {
+      setUrbanBusy("");
+    }
   };
 
   const removePolygon = (id: string) => {
@@ -230,6 +264,21 @@ export default function App() {
         color: "#91c95b",
         coordinates: [ring],
         properties: { source: "Trasto polygon", createdAt: polygon.createdAt },
+      });
+    });
+    urbanFeatures.forEach((feature) => {
+      const geometry = feature.geometry;
+      const properties = feature.properties ?? {};
+      const featureType = String(properties.trastoType ?? "urban");
+      const geometryCoordinates = geometry.type === "Polygon" || geometry.type === "LineString" || geometry.type === "Point" ? geometry.coordinates : null;
+      if (!geometryCoordinates) return;
+      features.push({
+        id: String(feature.id ?? properties.id ?? crypto.randomUUID()),
+        type: featureType,
+        name: String(properties.name ?? featureType),
+        color: String(properties.color ?? "#9aa7b2"),
+        coordinates: geometryCoordinates,
+        properties,
       });
     });
     transitRoutes.filter((route) => route.visible).forEach((route) => {
@@ -341,6 +390,12 @@ export default function App() {
         filter: ["==", ["geometry-type"], "Point"],
         paint: { "circle-radius": 5, "circle-color": "#c5ff7a", "circle-stroke-width": 2, "circle-stroke-color": "#182111" },
       });
+      map.addSource("trasto-urban", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addLayer({ id: "urban-green", type: "fill", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "green"], paint: { "fill-color": "#70a96a", "fill-opacity": 0.38 } });
+      map.addLayer({ id: "urban-water", type: "fill", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "water"], paint: { "fill-color": "#4b9dc4", "fill-opacity": 0.48 } });
+      map.addLayer({ id: "urban-buildings", type: "fill-extrusion", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "building"], paint: { "fill-extrusion-color": "#a9b5bf", "fill-extrusion-height": ["coalesce", ["to-number", ["get", "heightMeters"]], 8], "fill-extrusion-base": 0, "fill-extrusion-opacity": 0.78 } });
+      map.addLayer({ id: "urban-roads", type: "line", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "road"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#e0c89b", "line-width": ["interpolate", ["linear"], ["zoom"], 12, 1, 17, 5], "line-opacity": 0.88 } });
+      map.addLayer({ id: "urban-sidewalks", type: "line", source: "trasto-urban", filter: ["==", ["get", "trastoType"], "sidewalk"], layout: { "line-cap": "round" }, paint: { "line-color": "#c6cbd0", "line-width": ["interpolate", ["linear"], ["zoom"], 13, 1, 18, 3], "line-dasharray": [1.5, 1] } });
       map.addSource("trasto-transit", {
         type: "geojson",
         data: { type: "FeatureCollection", features: [] },
@@ -474,6 +529,21 @@ export default function App() {
   }, [transitRoutes, mapReady]);
 
   useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const source = map.getSource("trasto-urban") as maplibregl.GeoJSONSource | undefined;
+    source?.setData({ type: "FeatureCollection", features: urbanFeatures });
+  }, [urbanFeatures, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    for (const [id, visible] of [["urban-buildings", showBuildings], ["urban-green", showGreen], ["urban-roads", showRoads], ["urban-sidewalks", showRoads], ["urban-water", showGreen]] as const) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", visible ? "visible" : "none");
+    }
+  }, [showBuildings, showGreen, showRoads, mapReady]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && activeToolRef.current === "polygon") {
         draftRef.current = [];
@@ -528,7 +598,7 @@ export default function App() {
           <div className="workspace-stats">
             <div><strong>{polygons.length}</strong><span>Polígonos</span></div>
             <div><strong>{transitRoutes.length}</strong><span>Rutas</span></div>
-            <div><strong>{transitRoutes.reduce((total, route) => total + route.stops.length, 0)}</strong><span>Paraderos</span></div>
+            <div><strong>{urbanFeatures.length}</strong><span>Elementos OSM</span></div>
           </div>
 
           <div className="section-row">
@@ -538,7 +608,8 @@ export default function App() {
           {layerOpen && <div className="layer-list">
             <label className="layer-item"><input type="checkbox" defaultChecked disabled /><span className="layer-swatch roads" /><span><strong>Mapa base</strong><small>OpenStreetMap</small></span></label>
             <label className="layer-item"><input type="checkbox" disabled /><span className="layer-swatch buildings" /><span><strong>Edificios</strong><small>Datos vectoriales · Próximamente</small></span></label>
-            <label className="layer-item"><input type="checkbox" disabled /><span className="layer-swatch green" /><span><strong>Zonas verdes</strong><small>OpenStreetMap · Próximamente</small></span></label>
+            <label className="layer-item"><input type="checkbox" checked={showGreen} onChange={(event) => setShowGreen(event.target.checked)} /><span className="layer-swatch green" /><span><strong>Zonas verdes y agua</strong><small>OpenStreetMap</small></span></label>
+            <label className="layer-item"><input type="checkbox" checked={showRoads} onChange={(event) => setShowRoads(event.target.checked)} /><span className="layer-swatch roads" /><span><strong>Calles y andenes</strong><small>Vías y caminos etiquetados</small></span></label>
           </div>}
 
           <div className="sidebar-divider" />
@@ -560,6 +631,7 @@ export default function App() {
                   )}>
                     <span className="polygon-symbol">⬡</span><span><strong>{polygon.name}</strong><small>{polygon.coordinates.length} vértices</small></span>
                   </button>
+                  <button className="urban-load-button" title={`Importar entorno OSM de ${polygon.name}`} disabled={urbanBusy === polygon.id} onClick={() => void importUrbanArea(polygon)}>{urbanBusy === polygon.id ? "…" : "OSM"}</button>
                   <button className="delete-polygon" title={`Eliminar ${polygon.name}`} onClick={() => removePolygon(polygon.id)}>×</button>
                 </div>
               ))}
@@ -568,6 +640,7 @@ export default function App() {
             </div>
           )}
 
+          <div className="urban-summary"><strong>Entorno urbano</strong><span>{urbanFeatures.length} elementos descargados</span><small>Selecciona “OSM” en una zona dibujada para cargar edificios, vías, andenes, zonas verdes y agua.</small></div>
           <div className="sidebar-divider" />
           <div className="section-row">
             <span className="section-label">TRANSPORTE PÚBLICO</span><span className="count-pill">{transitRoutes.length}</span>

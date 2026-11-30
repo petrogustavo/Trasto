@@ -61,3 +61,10 @@ npm run dev
 ## Plugin de Roblox Studio\n\nEl código del plugin está en `roblox/Trasto/Trasto.plugin.lua`. Consulta `roblox/Trasto/README.md` para instalarlo. La primera versión importa paquetes JSON exportados desde la web: recorridos como segmentos, paraderos como puntos y polígonos como contornos. No genera todavía edificios, rellenos de polígonos ni calles OSM.\n\n## Atribución
 
 © OpenStreetMap contributors. Los datos de OpenStreetMap se distribuyen bajo la Open Database License (ODbL). Consulta https://www.openstreetmap.org/copyright.
+
+
+## Constructor urbano y plugin Roblox
+
+Dibuja una zona y pulsa **OSM** para consultar edificios, calles, andenes/caminos, zonas verdes y agua mediante Overpass API. La descarga está limitada a polígonos de hasta 4 km² por consulta. Las geometrías y etiquetas se guardan localmente y se incluyen al exportar el paquete `trasto-roblox`.
+
+El plugin organiza los elementos en `Workspace/Trasto_Import` por categorías y conserva IDs OSM/GTFS. Los edificios se representan con sus perímetros y altura cuando OSM la informa; si falta, se usa una altura visual estimada y queda marcada como tal. Vías y recorridos se construyen como segmentos. La versión actual no genera todavía mallas trianguladas sólidas para huellas cóncavas, interiores de edificios ni sincronización web-en-vivo.

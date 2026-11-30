@@ -33,3 +33,9 @@ El origen geográfico del paquete se convierte a un sistema local. La escala ini
 - Para importar rutas se necesita que el GTFS estático oficial esté disponible y que la geometría exista en `shapes.txt`.
 - Importar geometría extensa puede crear muchos Parts. Prueba primero con una ruta pequeña y guarda una copia del lugar.
 
+
+
+## Elementos urbanos
+El plugin organiza las importaciones en subcarpetas para rutas, paraderos, calles, andenes/ciclorutas, edificios, zonas verdes, agua y polígonos. Los edificios usan perímetros verticales y remate superior; cuando no existe `height`/`building:height`/`building:levels`, se representa una altura visual estimada de 9 m y se marca `HeightEstimated=true`. Las calles y andenes son segmentos 3D cuyo ancho procede de `width` o de una aproximación por clase vial. Reimportar sustituye el elemento con el mismo ID dentro de su categoría.
+
+**Límites conocidos:** esta versión aún no crea mallas sólidas de huellas complejas ni superficies trianguladas; edificios son perímetros, y zonas verdes/agua/polígonos se dibujan como contornos. Debe probarse en Roblox Studio real para verificar rendimiento y compatibilidad de API.

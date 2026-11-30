@@ -17,7 +17,7 @@
 - [ ] Editar vértices de polígonos ya guardados.
 - [ ] Validar geometrías (autointersecciones, anillos y área).
 - [ ] Guardar polígonos y proyectos en Cloudflare D1.
-- [ ] Consultar elementos OSM dentro de un polígono.
+- [x] Consultar elementos OSM dentro de un polígono.
 
 ## MVP 0.3 — Motor geográfico
 - [ ] Convertir coordenadas a un sistema métrico local.
@@ -29,7 +29,7 @@
 - [x] Crear plugin Luau inicial con ventana acoplable y pegado de paquete JSON.
 - [x] Exportar un paquete JSON versionado desde la web y consumirlo desde el plugin mediante pegado.\n- [ ] Sincronizar proyectos directamente por API entre web y plugin.
 - [ ] Descargar paquetes por lotes.
-- [ ] Construir calles, andenes, zonas verdes y edificios desde geometrías OSM (pendiente).
+- [x] Construcción inicial de calles, andenes, zonas verdes y perímetros de edificios desde geometrías OSM.
 - [x] Guardar IDs estables por elemento y reemplazar la carpeta existente al reimportar.
 
 ## MVP 0.5 — Transporte público: GTFS estático
@@ -62,9 +62,9 @@ Archivos GTFS estáticos que se utilizarán cuando estén presentes:
 Para dibujar una línea se requiere geometría válida en `shapes.txt`. Si el feed no la incluye, Trasto mostrará los paraderos disponibles y no inventará el recorrido.
 
 ## Estado de implementación actual
-El visor, el dibujo básico y la importación manual de GTFS ZIP están implementados en `main`. Las áreas y rutas importadas se guardan únicamente en el navegador; todavía no se sincronizan con Cloudflare ni con Roblox Studio.
+El visor, el dibujo de polígonos, la consulta OSM por zona, la importación del GTFS estático oficial (cuando el portal publique un ZIP) y la exportación Roblox están implementados en `main`. Los datos de polígonos, rutas y entorno urbano se guardan localmente en el navegador; no existe todavía sincronización cloud.
 
-El endpoint `/api/gtfs` consulta el estado del portal oficial `https://gtfs.transmilenio.gov.co/`. Actualmente sirve como comprobación de disponibilidad: todavía no identifica ni descarga un archivo ZIP estático. La carga manual de ZIP sigue disponible.
+El endpoint `/api/gtfs` consulta el estado del portal oficial `https://gtfs.transmilenio.gov.co/`. Actualmente sirve como comprobación de disponibilidad: todavía no identifica ni descarga un archivo ZIP estático. No se habilita carga manual ni se sustituye la fuente oficial por terceros.
 
 ## Decisiones de datos
 - CARTO no forma parte de la arquitectura.
@@ -90,3 +90,15 @@ La prioridad técnica siguiente es localizar el enlace o mecanismo oficial de de
 - Las rutas se construyen como segmentos, los paraderos como puntos y los polígonos como contornos. Esta primera versión no triangula ni rellena polígonos y no genera edificios/calles OSM todavía.
 - Los IDs estables permiten sustituir la carpeta del elemento al volver a importar, evitando duplicados.
 - El intercambio inicial es por exportación JSON y pegado en el plugin; la sincronización directa web↔plugin y el guardado en la nube siguen pendientes.
+
+
+## Entrega 0.6 — Constructor urbano inicial
+- [x] Consultar vías, caminos, edificios, parques/zonas verdes y agua de OSM por polígono mediante Overpass API.
+- [x] Limitar tamaño de consultas y validar coordenadas para evitar consultas masivas.
+- [x] Conservar etiquetas OSM, IDs, alturas medidas y metadatos de estimación.
+- [x] Mostrar edificios extruidos, vías, andenes, zonas verdes y agua en el mapa.
+- [x] Guardar datos urbanos en el navegador y exportarlos en el paquete Roblox.
+- [x] Plugin organiza categorías y crea segmentos de calles, andenes, rutas, paraderos y perímetros 3D de edificios.
+- [ ] Mallas sólidas trianguladas para edificios y polígonos, multipolígonos/relaciones OSM y recorte geométrico preciso.
+- [ ] Persistencia D1/R2 y sincronización directa web↔plugin.
+- [ ] Prueba de ejecución dentro de Roblox Studio y medición de rendimiento en zonas extensas.
