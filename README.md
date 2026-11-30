@@ -1,0 +1,63 @@
+# Trasto
+
+**Trasto** es una herramienta para digitalizar sectores de ciudades reales y convertirlos en escenarios 3D dentro de Roblox Studio.
+
+El primer objetivo es Bogotá, Colombia.
+
+## Objetivo del producto
+
+1. Explorar Bogotá en un visor geográfico.
+2. Consultar calles, edificios, zonas verdes y transporte desde fuentes abiertas.
+3. Dibujar y guardar polígonos geográficos.
+4. Preparar geometrías con una escala coherente en metros y studs.
+5. Enviar paquetes al plugin de Roblox Studio.
+6. Construir calles, andenes, zonas verdes, edificios y rutas como objetos organizados.
+7. Recordar importaciones para evitar duplicados y permitir actualizaciones.
+
+## Fuentes y tecnologías
+
+- **OpenStreetMap:** cartografía y datos geográficos, con atribución ODbL.
+- **MapLibre GL JS:** visor cartográfico.
+- **Overpass API:** consultas de elementos OSM, respetando límites y políticas de uso.
+- **React + TypeScript + Vite:** aplicación web.
+- **Cloudflare Workers, D1 y R2:** API, metadatos y paquetes.
+- **Roblox Studio + Luau:** plugin y construcción 3D.
+
+No se utiliza CARTO.
+
+## Principios
+
+- La geometría importada procede de datos vectoriales, no de capturas del mapa.
+- La escala inicial propuesta es 1 metro real = 1 stud, configurable por proyecto.
+- Cada elemento conserva su identificador y procedencia.
+- Las importaciones son incrementales y no duplican elementos.
+- Los datos faltantes se identifican; no se inventan como datos reales.
+- Las alturas estimadas se distinguen de las alturas verificadas.
+- Se respetan las licencias y atribuciones de cada fuente.
+
+## Estado
+
+**Inicio del proyecto.** La primera entrega se centra en el visor web de Bogotá y la base de la aplicación. El plugin y el motor de importación se desarrollarán después de validar el flujo geográfico.
+
+## Desarrollo local
+
+Requisitos: Node.js 20 o superior y npm.
+
+```bash
+npm install
+npm run dev
+```
+
+## Estructura prevista
+
+- `src/map`: visor y capas cartográficas.
+- `src/editor`: herramientas de dibujo y edición.
+- `src/projects`: proyectos y polígonos.
+- `src/services`: clientes de API y fuentes de datos.
+- `workers/api`: backend Cloudflare.
+- `roblox/Trasto`: plugin Luau.
+- `docs`: arquitectura, datos y decisiones técnicas.
+
+## Atribución
+
+© OpenStreetMap contributors. Los datos de OpenStreetMap se distribuyen bajo la Open Database License (ODbL). Consulta https://www.openstreetmap.org/copyright.
