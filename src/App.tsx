@@ -57,7 +57,7 @@ export default function App() {
   const [draftCoords, setDraftCoords] = useState<[number, number][]>([]);
   const [polygons, setPolygons] = useState<SavedPolygon[]>(() => readLocal<SavedPolygon>(STORAGE_KEY));
   const [transitRoutes, setTransitRoutes] = useState<SavedTransitRoute[]>(() => readLocal<SavedTransitRoute>(TRANSIT_STORAGE_KEY));
-  const [notice, setNotice] = useState("Explora Bogotá o importa un archivo GTFS para consultar rutas y paraderos.");
+  const [notice, setNotice] = useState("Explora Bogotá o conecta los datos de transporte para cargar rutas y paraderos.");
   const [feedRoutes, setFeedRoutes] = useState<ImportedGtfsRoute[]>([]);
   const [feedDate, setFeedDate] = useState("");
   const [routeSearch, setRouteSearch] = useState("");
@@ -136,6 +136,31 @@ export default function App() {
     setNotice("Polígono eliminado del almacenamiento local.");
   };
 
+  const loadGtfsBuffer = (buffer: ArrayBuffer, sourceLabel: string) => {
+    const parsed = parseGtfsZip(buffer);
+    if (!parsed.length) throw new Error("El paquete GTFS no contiene rutas con viajes asociados.");
+    setFeedRoutes(parsed);
+    setFeedDate(sourceLabel === "online" ? "GTFS publicado el 29 sep 2026" : (parsed[0]?.feedDate ?? "Fecha no indicada"));
+    setSelectedRouteId("");
+    setSelectedVariantId("");
+    setRouteSearch(sourceLabel === "online" ? "688" : "");
+    setNotice(`Datos GTFS cargados: ${parsed.length} rutas. Busca y añade las que necesites.`);
+  };
+
+  const loadOnlineGtfs = async () => {
+    setFeedBusy(true);
+    setFeedError("");
+    try {
+      const response = await fetch("/api/gtfs", { cache: "no-store" });
+      if (!response.ok) throw new Error(`No se pudo descargar el GTFS (HTTP ${response.status}). Intenta más tarde o carga un ZIP manualmente.`);
+      loadGtfsBuffer(await response.arrayBuffer(), "online");
+    } catch (error) {
+      setFeedError(error instanceof Error ? error.message : "No se pudo conectar con la fuente GTFS en línea.");
+    } finally {
+      setFeedBusy(false);
+    }
+  };
+
   const importGtfs = async (file?: File) => {
     if (!file) return;
     setFeedBusy(true);
@@ -144,14 +169,7 @@ export default function App() {
       if (!file.name.toLowerCase().endsWith(".zip")) {
         throw new Error("Selecciona el ZIP del paquete GTFS, no un archivo CSV individual.");
       }
-      const parsed = parseGtfsZip(await file.arrayBuffer());
-      if (!parsed.length) throw new Error("El ZIP no contiene rutas con viajes asociados.");
-      setFeedRoutes(parsed);
-      setFeedDate(parsed[0]?.feedDate ?? "Fecha no indicada");
-      setSelectedRouteId("");
-      setSelectedVariantId("");
-      setRouteSearch("");
-      setNotice(`GTFS leído: ${parsed.length} rutas. Busca un código, por ejemplo 688.`);
+      loadGtfsBuffer(await file.arrayBuffer(), "file");
     } catch (error) {
       setFeedError(error instanceof Error ? error.message : "No se pudo leer el archivo GTFS.");
     } finally {
@@ -503,12 +521,15 @@ export default function App() {
             <span className="section-label">TRANSPORTE PÚBLICO</span><span className="count-pill">{transitRoutes.length}</span>
           </div>
           <div className="transit-import">
-            <input ref={fileInputRef} type="file" accept=".zip,application/zip" className="visually-hidden" onChange={(event) => void importGtfs(event.target.files?.[0])} />
-            <button className="import-gtfs-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={feedBusy}>
-              <span>{feedBusy ? "◌" : "⇧"}</span>{feedBusy ? "Leyendo GTFS..." : "Importar GTFS (.zip)"}
+            <button className="import-gtfs-button online-feed-button" type="button" onClick={() => void loadOnlineGtfs()} disabled={feedBusy}>
+              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Cargar rutas en línea"}
             </button>
-            <small>Abre un paquete con routes, trips, shapes, stops y stop_times.</small>
-            {feedDate && <small className="feed-date">Versión del feed: {feedDate}</small>}
+            <div className="feed-source-meta"><span className="live-indicator" /> Fuente GTFS · descarga automática</div>
+            <input ref={fileInputRef} type="file" accept=".zip,application/zip" className="visually-hidden" onChange={(event) => void importGtfs(event.target.files?.[0])} />
+            <button className="import-gtfs-button import-file-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={feedBusy}>
+              <span>⇧</span> Cargar otro ZIP manualmente
+            </button>
+            {feedDate && <small className="feed-date">Datos: {feedDate}</small>}
             {feedError && <div className="feed-error">{feedError}</div>}
           </div>
 
@@ -569,13 +590,15 @@ export default function App() {
                 </div>}
               </div>
             ))}
-            {transitRoutes.length === 0 && <div className="tree-empty">Importa un ZIP GTFS y añade las rutas que quieras visualizar.</div>}
+            {transitRoutes.length === 0 && <div className="tree-empty">Conecta los datos en línea para buscar rutas y añadirlas al mapa.</div>}
           </div>
 
           <div className="sidebar-footer">
             <div className="source-status"><span className="status-dot" /><span>Cartografía © OpenStreetMap</span></div>
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">Atribución OSM ↗</a>
-            <a href="https://datosabiertos.bogota.gov.co/dataset/especificacion-gtfs-general-transport-feed-specification-sitp" target="_blank" rel="noreferrer">Fuente GTFS · Datos Abiertos Bogotá ↗</a>
+            <a href="https://www.transmilenio.gov.co/" target="_blank" rel="noreferrer">Datos de TransMilenio ↗</a>
+            <a href="https://www.transit.land/data/feeds/f-d2g6-transmilenio~troncal~transmilenio~alimentadores~transmile" target="_blank" rel="noreferrer">Índice y versión GTFS ↗</a>
+            <a href="https://datosabiertos.bogota.gov.co/dataset/especificacion-gtfs-general-transport-feed-specification-sitp" target="_blank" rel="noreferrer">Licencia y datos abiertos ↗</a>
           </div>
         </aside>
 
