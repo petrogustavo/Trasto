@@ -6,6 +6,7 @@ export type GtfsRoute = {
   longName: string;
   description: string;
   color: string;
+  routeType: string;
 };
 
 export type GtfsStop = {
@@ -114,13 +115,13 @@ export function parseGtfsZip(buffer: ArrayBuffer): ImportedGtfsRoute[] {
   const stopById = new Map<string, CsvRow>();
   stops.forEach((stop) => stopById.set(stop.stop_id, stop));
 
-  const shapesById = new Map<string, [number, number][]>();
+  const shapesById = new Map<string, [number, number, number][]>();
   shapes.forEach((point) => {
     const lat = numberOrNull(point.shape_pt_lat);
     const lon = numberOrNull(point.shape_pt_lon);
     if (lat === null || lon === null || !point.shape_id) return;
     const list = shapesById.get(point.shape_id) ?? [];
-    list.push([Number(point.shape_pt_sequence) || 0, lon, lat] as unknown as [number, number]);
+    list.push([Number(point.shape_pt_sequence) || 0, lon, lat]);
     shapesById.set(point.shape_id, list);
   });
 
@@ -145,6 +146,7 @@ export function parseGtfsZip(buffer: ArrayBuffer): ImportedGtfsRoute[] {
       longName: row.route_long_name || "",
       description: row.route_desc || "",
       color: /^[0-9a-fA-F]{6}$/.test(row.route_color || "") ? `#${row.route_color}` : "#55a9d5",
+      routeType: row.route_type || "unknown",
     };
 
     const variantsByKey = new Map<string, CsvRow[]>();
