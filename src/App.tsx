@@ -143,7 +143,7 @@ export default function App() {
     setFeedDate(parsed[0]?.feedDate ?? "Fecha no indicada");
     setSelectedRouteId("");
     setSelectedVariantId("");
-    setRouteSearch(sourceLabel === "online" ? "688" : "");
+    setRouteSearch(sourceLabel === "official" || sourceLabel === "online" ? "688" : "");
     setNotice(`Datos GTFS cargados: ${parsed.length} rutas. Busca y añade las que necesites.`);
   };
 
