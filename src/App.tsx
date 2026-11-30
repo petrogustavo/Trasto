@@ -600,7 +600,7 @@ export default function App() {
             <div className="source-status"><span className="status-dot" /><span>Cartografía © OpenStreetMap</span></div>
             <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">Atribución OSM ↗</a>
             <a href="https://www.transmilenio.gov.co/" target="_blank" rel="noreferrer">Datos de TransMilenio ↗</a>
-            <a href="https://www.transit.land/data/feeds/f-d2g6-transmilenio~troncal~transmilenio~alimentadores~transmile" target="_blank" rel="noreferrer">Índice y versión GTFS ↗</a>
+            <a href="https://gtfs.transmilenio.gov.co/" target="_blank" rel="noreferrer">Portal oficial GTFS ↗</a>
             <a href="https://datosabiertos.bogota.gov.co/dataset/especificacion-gtfs-general-transport-feed-specification-sitp" target="_blank" rel="noreferrer">Licencia y datos abiertos ↗</a>
           </div>
         </aside>
