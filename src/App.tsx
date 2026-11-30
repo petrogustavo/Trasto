@@ -607,7 +607,7 @@ export default function App() {
           </div>
           {layerOpen && <div className="layer-list">
             <label className="layer-item"><input type="checkbox" defaultChecked disabled /><span className="layer-swatch roads" /><span><strong>Mapa base</strong><small>OpenStreetMap</small></span></label>
-            <label className="layer-item"><input type="checkbox" disabled /><span className="layer-swatch buildings" /><span><strong>Edificios</strong><small>Datos vectoriales · Próximamente</small></span></label>
+            <label className="layer-item"><input type="checkbox" checked={showBuildings} onChange={(event) => setShowBuildings(event.target.checked)} /><span className="layer-swatch buildings" /><span><strong>Edificios</strong><small>Huella y altura disponible</small></span></label>
             <label className="layer-item"><input type="checkbox" checked={showGreen} onChange={(event) => setShowGreen(event.target.checked)} /><span className="layer-swatch green" /><span><strong>Zonas verdes y agua</strong><small>OpenStreetMap</small></span></label>
             <label className="layer-item"><input type="checkbox" checked={showRoads} onChange={(event) => setShowRoads(event.target.checked)} /><span className="layer-swatch roads" /><span><strong>Calles y andenes</strong><small>Vías y caminos etiquetados</small></span></label>
           </div>}
