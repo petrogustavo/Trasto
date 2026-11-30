@@ -154,7 +154,7 @@ export default function App() {
       const bounds = polygon.coordinates.reduce((box, point) => box.extend(point), new maplibregl.LngLatBounds(polygon.coordinates[0], polygon.coordinates[0]));
       mapRef.current?.fitBounds(bounds, { padding: 90, maxZoom: 17, duration: 650 });
       const count = incoming.length;
-      setNotice(count ? `Entorno OSM importado: ${count} elementos para “${polygon.name}”. Alturas reales y estimadas quedan diferenciadas.` : "OpenStreetMap no devolvió elementos para esta zona.");
+      setNotice(count ? `Entorno OSM importado: ${count} elementos para “${polygon.name}”. ${result.counts ? Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") : ""}` : "OpenStreetMap no devolvió elementos para esta zona.");
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Error consultando OpenStreetMap.");
     } finally {

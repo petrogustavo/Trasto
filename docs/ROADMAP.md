@@ -87,7 +87,7 @@ La prioridad técnica siguiente es localizar el enlace o mecanismo oficial de de
 - La web exporta `trasto-bogota.roblox.json` con polígonos, recorridos GTFS visibles y paraderos.
 - El paquete usa coordenadas WGS84, origen local en Bogotá y escala inicial de 1 metro = 1 stud.
 - El plugin `roblox/Trasto/Trasto.plugin.lua` ofrece una ventana acoplable, valida el formato/versionado y crea una carpeta `Workspace/Trasto_Import`.
-- Las rutas se construyen como segmentos, los paraderos como puntos y los polígonos como contornos. Esta primera versión no triangula ni rellena polígonos y no genera edificios/calles OSM todavía.
+- Las rutas y vías se construyen como segmentos, los paraderos como puntos y los edificios como perímetros verticales. Las huellas complejas, los interiores sólidos y las superficies trianguladas siguen pendientes.
 - Los IDs estables permiten sustituir la carpeta del elemento al volver a importar, evitando duplicados.
 - El intercambio inicial es por exportación JSON y pegado en el plugin; la sincronización directa web↔plugin y el guardado en la nube siguen pendientes.
 

@@ -65,6 +65,8 @@ local categories = {
  route = "01_Rutas_GTFS", stop = "02_Paraderos_GTFS", road = "03_Calles", sidewalk = "04_Andenes_y_ciclorutas",
  building = "05_Edificios", green = "06_Zonas_verdes", water = "07_Agua", polygon = "08_Poligonos",
 }
+local MAX_PARTS = 25000
+local MAX_COORDINATES_PER_FEATURE = 2500
 local function importPackage(data: any, scaleOverride: number): (number, number, number)
  assert(typeof(data) == "table" and data.format == "trasto-roblox", "Formato no reconocido. Exporta el proyecto desde Trasto.")
  assert(data.version == 1 and typeof(data.features) == "table", "Versión o lista de elementos no compatible.")
@@ -79,6 +81,7 @@ local function importPackage(data: any, scaleOverride: number): (number, number,
  local imported, skipped, parts = 0, 0, 0
  ChangeHistoryService:SetWaypoint("Antes de construir Trasto")
  for index, feature in ipairs(data.features) do
+  if parts >= MAX_PARTS then skipped += #data.features - index + 1; break end
   if typeof(feature) ~= "table" or typeof(feature.id) ~= "string" then skipped += 1; continue end
   local kind = tostring(feature.type or "unknown"); local category = categories[kind]
   if not category then skipped += 1; continue end
@@ -88,12 +91,15 @@ local function importPackage(data: any, scaleOverride: number): (number, number,
   local props = typeof(feature.properties) == "table" and feature.properties or {}
   folder:SetAttribute("Source", tostring(props.source or "Trasto")); folder:SetAttribute("OSMId", tonumber(props.osmId) or 0)
   folder:SetAttribute("MeasuredHeightMeters", tonumber(props.heightMeters) or 0); folder:SetAttribute("HeightEstimated", props.heightEstimated == true)
+  folder:SetAttribute("WidthMeters", tonumber(props.widthMeters) or 0); folder:SetAttribute("WidthEstimated", props.widthEstimated == true)
+  folder:SetAttribute("HighwayClass", tostring(props.highway or "")); folder:SetAttribute("Surface", tostring(props.surface or ""))
+  if typeof(props.tags) == "table" then folder:SetAttribute("OSMTagsJSON", HttpService:JSONEncode(props.tags)) end
   folder:SetAttribute("MetersPerStud", metersPerStud)
   local color = colorFromHex(feature.color); local coordinates = feature.coordinates; local made = false
   if kind == "stop" then
    local point = toWorld(coordinates, origin, metersPerStud); if point then makePoint(folder, point, color, safeName(tostring(feature.name or "Paradero")), 2.5); made = true; parts += 1 end
   elseif kind == "route" or kind == "road" or kind == "sidewalk" then
-   if typeof(coordinates) == "table" then
+   if typeof(coordinates) == "table" and #coordinates <= MAX_COORDINATES_PER_FEATURE then
     local previous = nil; local widthMeters = tonumber(props.widthMeters) or (kind == "road" and 5 or kind == "sidewalk" and 1.8 or 2.2)
     local width = math.max(0.4, widthMeters / metersPerStud); if kind == "route" then width = 2.2 end
     for _, coordinate in ipairs(coordinates) do
@@ -107,7 +113,7 @@ local function importPackage(data: any, scaleOverride: number): (number, number,
   elseif kind == "building" or kind == "green" or kind == "water" or kind == "polygon" then
    local rings = typeof(coordinates) == "table" and coordinates or nil
    local ring = rings and (typeof(rings[1]) == "table" and typeof(rings[1][1]) == "table" and rings[1] or rings)
-   if typeof(ring) == "table" and #ring >= 3 then
+   if typeof(ring) == "table" and #ring >= 3 and #ring <= MAX_COORDINATES_PER_FEATURE then
     local points = {}; for _, coordinate in ipairs(ring) do local point = toWorld(coordinate, origin, metersPerStud); if point then table.insert(points, point) end end
     if #points >= 3 then
      local heightMeters = tonumber(props.heightMeters); local estimated = not heightMeters or heightMeters <= 0
@@ -135,7 +141,7 @@ importButton.Activated:Connect(function()
   local scale = tonumber(scaleBox.Text) or 1; assert(scale > 0 and scale <= 1000, "La escala debe estar entre 0.01 y 1000 metros por stud.")
   local decoded = HttpService:JSONDecode(input.Text); return importPackage(decoded, scale)
  end)
- if ok then status.Text = string.format("Listo · %d elementos · %d piezas · %d omitidos. Reimportar reemplaza IDs existentes.", a, c, b); status.TextColor3 = Color3.fromRGB(184, 237, 104)
+ if ok then status.Text = string.format("Listo · %d elementos · %d piezas · %d omitidos. Límite: %d piezas por importación.", a, c, b, MAX_PARTS); status.TextColor3 = Color3.fromRGB(184, 237, 104)
  else status.Text = "No se pudo construir: " .. tostring(a); status.TextColor3 = Color3.fromRGB(255, 150, 150) end
  importButton.Active = true; importButton.Text = "CONSTRUIR EN WORKSPACE"
 end)

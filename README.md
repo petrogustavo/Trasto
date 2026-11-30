@@ -58,7 +58,7 @@ npm run dev
 - `roblox/Trasto`: plugin Luau.
 - `docs`: arquitectura, datos y decisiones técnicas.
 
-## Plugin de Roblox Studio\n\nEl código del plugin está en `roblox/Trasto/Trasto.plugin.lua`. Consulta `roblox/Trasto/README.md` para instalarlo. La primera versión importa paquetes JSON exportados desde la web: recorridos como segmentos, paraderos como puntos y polígonos como contornos. No genera todavía edificios, rellenos de polígonos ni calles OSM.\n\n## Atribución
+## Plugin de Roblox Studio\n\nEl código del plugin está en `roblox/Trasto/Trasto.plugin.lua`. Consulta `roblox/Trasto/README.md` para instalarlo. El plugin consume paquetes JSON exportados desde la web y organiza rutas, paraderos y elementos urbanos por categorías. Construye calles/andenes como segmentos y edificios como perímetros verticales con altura informada o estimada.\n\n## Atribución
 
 © OpenStreetMap contributors. Los datos de OpenStreetMap se distribuyen bajo la Open Database License (ODbL). Consulta https://www.openstreetmap.org/copyright.
 

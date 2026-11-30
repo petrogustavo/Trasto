@@ -110,7 +110,9 @@ export async function onRequestPost({ request }) {
       } catch (error) { lastError = error; }
     }
     if (!data) throw lastError || new Error("Los servidores de OpenStreetMap no respondieron.");
-    const features = (data.elements || []).map(toFeature).filter(Boolean);
+    const allFeatures = (data.elements || []).map(toFeature).filter(Boolean);
+    const features = allFeatures.slice(0, 15000);
+    const truncated = allFeatures.length > features.length;
     const counts = features.reduce((acc, feature) => {
       const key = feature.properties.trastoType;
       acc[key] = (acc[key] || 0) + 1;
@@ -123,6 +125,7 @@ export async function onRequestPost({ request }) {
       fetchedAt: new Date().toISOString(),
       areaKm2: Number(area.toFixed(3)),
       counts,
+      truncated,
       features,
     }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
