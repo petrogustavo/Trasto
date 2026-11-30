@@ -33,12 +33,17 @@
 - [ ] Guardar IDs estables para evitar duplicados.
 
 ## MVP 0.5 — Transporte y sincronización
-- [ ] Integrar datos GTFS disponibles para Bogotá.
-- [ ] Visualizar rutas y paraderos.
-- [ ] Recordar rutas y polígonos digitalizados.
+- [x] Importar paquetes GTFS ZIP desde el navegador.
+- [x] Buscar rutas por código o nombre y elegir variante/sentido.
+- [x] Dibujar geometría desde shapes.txt sin inventar trazados ausentes.
+- [x] Mostrar paraderos de stop_times.txt con marcadores y etiquetas al acercar el zoom.
+- [x] Agrupar rutas y paraderos en carpetas SITP dentro del explorador.
+- [x] Guardar las rutas importadas en el almacenamiento local del navegador.
+- [ ] Conectar una fuente oficial de GTFS actualizada desde Cloudflare Worker.
+- [ ] Recordar rutas y polígonos en Cloudflare D1/R2 para sincronizarlos entre dispositivos.
 - [ ] Comparar versiones y previsualizar actualizaciones.
 
-## Estado de implementación actual\n\nEl visor y el dibujo básico están implementados en la rama `main`. Los polígonos se guardan únicamente en el navegador donde se dibujan; todavía no se sincronizan con Cloudflare ni con Roblox Studio. La consulta vectorial de OSM, la búsqueda y la importación 3D siguen pendientes.\n\n## Decisiones de datos
+## Estado de implementación actual\n\nEl visor, el dibujo básico y la importación de GTFS ZIP están implementados en `main`. Las áreas y rutas importadas se guardan únicamente en el navegador; todavía no se sincronizan con Cloudflare ni con Roblox Studio. Para el transporte, el usuario debe importar un ZIP GTFS que incluya `routes.txt`, `trips.txt`, `stops.txt` y `stop_times.txt`; `shapes.txt` es necesario para dibujar el trazado real. Si no hay geometría, Trasto muestra los paraderos y no inventa una línea. La fecha del feed se toma de `feed_info.txt` cuando existe.\n\n## Decisiones de datos
 - CARTO no forma parte de la arquitectura.
 - OpenStreetMap es la fuente inicial de datos y cartografía.
 - Las teselas estándar de OpenStreetMap sirven para desarrollo y pruebas ligeras; antes de producción se debe elegir un proveedor de teselas compatible con el uso previsto o alojar una infraestructura propia.
