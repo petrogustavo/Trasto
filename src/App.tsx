@@ -140,7 +140,7 @@ export default function App() {
     const parsed = parseGtfsZip(buffer);
     if (!parsed.length) throw new Error("El paquete GTFS no contiene rutas con viajes asociados.");
     setFeedRoutes(parsed);
-    setFeedDate(sourceLabel === "online" ? "GTFS publicado el 29 sep 2026" : (parsed[0]?.feedDate ?? "Fecha no indicada"));
+    setFeedDate(parsed[0]?.feedDate ?? "Fecha no indicada");
     setSelectedRouteId("");
     setSelectedVariantId("");
     setRouteSearch(sourceLabel === "online" ? "688" : "");
@@ -151,14 +151,16 @@ export default function App() {
     setFeedBusy(true);
     setFeedError("");
     try {
-      const response = await fetch("/api/gtfs", { cache: "no-store" });
-      const status = await response.json() as { status?: string; message?: string; files?: number; totalSize?: string; source?: string };
-      if (!response.ok || status.status !== "available") {
-        throw new Error(status.message || "La fuente oficial de GTFS no está disponible en este momento. Puedes importar un ZIP estático mientras TransMilenio restablece el servicio.");
+      const response = await fetch("/api/gtfs?download=1", { cache: "no-store" });
+      const contentType = response.headers.get("content-type") || "";
+      if (!response.ok || !contentType.includes("application/zip")) {
+        const status = await response.json().catch(() => ({})) as { message?: string };
+        throw new Error(status.message || "El GTFS estático oficial no está disponible para descarga en este momento.");
       }
-      throw new Error("El portal oficial respondió, pero todavía no hay un paquete GTFS estático descargable identificado. No se cargarán datos de terceros como si fueran oficiales.");
+      loadGtfsBuffer(await response.arrayBuffer(), "official");
+      setNotice("GTFS estático oficial descargado e importado automáticamente desde TransMilenio.");
     } catch (error) {
-      setFeedError(error instanceof Error ? error.message : "No se pudo consultar el portal oficial de TransMilenio.");
+      setFeedError(error instanceof Error ? error.message : "No se pudo descargar el GTFS oficial.");
     } finally {
       setFeedBusy(false);
     }
@@ -525,13 +527,10 @@ export default function App() {
           </div>
           <div className="transit-import">
             <button className="import-gtfs-button online-feed-button" type="button" onClick={() => void loadOnlineGtfs()} disabled={feedBusy}>
-              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Consultar disponibilidad oficial"}
+              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Descargar GTFS oficial automáticamente"}
             </button>
             <div className="feed-source-meta"><span className="live-indicator" /> Fuente oficial · gtfs.transmilenio.gov.co</div>
             <input ref={fileInputRef} type="file" accept=".zip,application/zip" className="visually-hidden" onChange={(event) => void importGtfs(event.target.files?.[0])} />
-            <button className="import-gtfs-button import-file-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={feedBusy}>
-              <span>⇧</span> Cargar otro ZIP manualmente
-            </button>
             {feedDate && <small className="feed-date">Datos: {feedDate}</small>}
             {feedError && <div className="feed-error">{feedError}</div>}
           </div>
@@ -593,7 +592,7 @@ export default function App() {
                 </div>}
               </div>
             ))}
-            {transitRoutes.length === 0 && <div className="tree-empty">Conecta los datos en línea para buscar rutas y añadirlas al mapa.</div>}
+            {transitRoutes.length === 0 && <div className="tree-empty">Descarga el GTFS oficial para buscar rutas y añadirlas al mapa.</div>}
           </div>
 
           <div className="sidebar-footer">
