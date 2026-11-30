@@ -68,7 +68,6 @@ export default function App() {
   const [transitFolderOpen, setTransitFolderOpen] = useState(true);
   const [openRouteFolders, setOpenRouteFolders] = useState<Record<string, boolean>>({});
   const [openStopFolders, setOpenStopFolders] = useState<Record<string, boolean>>({});
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   polygonsRef.current = polygons;
   transitRef.current = transitRoutes;
@@ -236,6 +235,66 @@ export default function App() {
   };
 
   const goToBogota = () => mapRef.current?.flyTo({ center: bogota, zoom: 12, duration: 900 });
+
+  const exportForRoblox = () => {
+    const features: Record<string, unknown>[] = [];
+    polygons.forEach((polygon) => {
+      const ring = [...polygon.coordinates, polygon.coordinates[0]];
+      features.push({
+        id: `polygon:${polygon.id}`,
+        type: "polygon",
+        name: polygon.name,
+        color: "#91c95b",
+        coordinates: [ring],
+        properties: { source: "Trasto polygon", createdAt: polygon.createdAt },
+      });
+    });
+    transitRoutes.filter((route) => route.visible).forEach((route) => {
+      if (route.shape.length >= 2) {
+        features.push({
+          id: `route:${route.id}`,
+          type: "route",
+          name: `Ruta ${route.code} - ${route.variantLabel}`,
+          color: route.color,
+          coordinates: route.shape,
+          properties: { routeCode: route.code, feedDate: route.feedDate, gtfsRouteId: route.gtfsRouteId },
+        });
+      }
+      route.stops.forEach((stop) => features.push({
+        id: `stop:${route.id}:${stop.stopId}`,
+        type: "stop",
+        name: stop.name,
+        color: route.color,
+        coordinates: stop.coordinate,
+        properties: { stopId: stop.stopId, stopCode: stop.code, routeCode: route.code },
+      }));
+    });
+    if (!features.length) {
+      setNotice("Añade polígonos o rutas visibles antes de exportar a Roblox.");
+      return;
+    }
+    const payload = {
+      format: "trasto-roblox",
+      version: 1,
+      project: { name: "Bogotá", city: "Bogotá", country: "Colombia" },
+      coordinateSystem: "WGS84",
+      scale: { metersPerStud: 1 },
+      origin: bogota,
+      attribution: ["© OpenStreetMap contributors", "GTFS estático de TransMilenio (cuando aplique)"],
+      exportedAt: new Date().toISOString(),
+      featureCount: features.length,
+      features,
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = "trasto-bogota.roblox.json";
+    link.click();
+    URL.revokeObjectURL(objectUrl);
+    setNotice(`Paquete de Roblox exportado: ${features.length} elementos. Pégalo en el plugin Trasto de Roblox Studio.`);
+  };
+
 
   useEffect(() => {
     if (!mapContainer.current || mapRef.current) return;
@@ -462,7 +521,7 @@ export default function App() {
         </div>
         <div className="topbar-actions">
           <span className="connection"><i /> {mapReady ? "Mapa conectado" : "Conectando mapa"}</span>
-          <button className="button button-primary" type="button" disabled title="El guardado en la nube llegará con Cloudflare D1">Guardar proyecto</button>
+          <button className="button button-primary export-button" type="button" onClick={exportForRoblox}>↗ Exportar a Roblox</button>
         </div>
       </header>
 
@@ -530,7 +589,6 @@ export default function App() {
               <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Descargar GTFS oficial automáticamente"}
             </button>
             <div className="feed-source-meta"><span className="live-indicator" /> Fuente oficial · gtfs.transmilenio.gov.co</div>
-            <input ref={fileInputRef} type="file" accept=".zip,application/zip" className="visually-hidden" onChange={(event) => void importGtfs(event.target.files?.[0])} />
             {feedDate && <small className="feed-date">Datos: {feedDate}</small>}
             {feedError && <div className="feed-error">{feedError}</div>}
           </div>
