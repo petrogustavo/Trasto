@@ -152,10 +152,13 @@ export default function App() {
     setFeedError("");
     try {
       const response = await fetch("/api/gtfs", { cache: "no-store" });
-      if (!response.ok) throw new Error(`No se pudo descargar el GTFS (HTTP ${response.status}). Intenta más tarde o carga un ZIP manualmente.`);
-      loadGtfsBuffer(await response.arrayBuffer(), "online");
+      const status = await response.json() as { status?: string; message?: string; files?: number; totalSize?: string; source?: string };
+      if (!response.ok || status.status !== "available") {
+        throw new Error(status.message || "La fuente oficial de GTFS no está disponible en este momento. Puedes importar un ZIP estático mientras TransMilenio restablece el servicio.");
+      }
+      throw new Error("El portal oficial respondió, pero todavía no hay un paquete GTFS estático descargable identificado. No se cargarán datos de terceros como si fueran oficiales.");
     } catch (error) {
-      setFeedError(error instanceof Error ? error.message : "No se pudo conectar con la fuente GTFS en línea.");
+      setFeedError(error instanceof Error ? error.message : "No se pudo consultar el portal oficial de TransMilenio.");
     } finally {
       setFeedBusy(false);
     }
@@ -522,9 +525,9 @@ export default function App() {
           </div>
           <div className="transit-import">
             <button className="import-gtfs-button online-feed-button" type="button" onClick={() => void loadOnlineGtfs()} disabled={feedBusy}>
-              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Cargar rutas en línea"}
+              <span>{feedBusy ? "◌" : "↻"}</span>{feedBusy ? "Conectando con TransMilenio..." : "Consultar disponibilidad oficial"}
             </button>
-            <div className="feed-source-meta"><span className="live-indicator" /> Fuente GTFS · descarga automática</div>
+            <div className="feed-source-meta"><span className="live-indicator" /> Fuente oficial · gtfs.transmilenio.gov.co</div>
             <input ref={fileInputRef} type="file" accept=".zip,application/zip" className="visually-hidden" onChange={(event) => void importGtfs(event.target.files?.[0])} />
             <button className="import-gtfs-button import-file-button" type="button" onClick={() => fileInputRef.current?.click()} disabled={feedBusy}>
               <span>⇧</span> Cargar otro ZIP manualmente
