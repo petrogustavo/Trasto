@@ -37,7 +37,7 @@ No se utiliza CARTO.
 
 ## Estado
 
-**Inicio del proyecto.** La primera entrega se centra en el visor web de Bogotá y la base de la aplicación. El plugin y el motor de importación se desarrollarán después de validar el flujo geográfico.
+**Prototipo funcional en desarrollo.** La web permite explorar Bogotá, dibujar polígonos, importar rutas GTFS disponibles y exportar un paquete JSON. El plugin inicial de Roblox Studio convierte esos elementos en geometría básica dentro de Workspace.
 
 ## Desarrollo local
 
@@ -58,6 +58,6 @@ npm run dev
 - `roblox/Trasto`: plugin Luau.
 - `docs`: arquitectura, datos y decisiones técnicas.
 
-## Atribución
+## Plugin de Roblox Studio\n\nEl código del plugin está en `roblox/Trasto/Trasto.plugin.lua`. Consulta `roblox/Trasto/README.md` para instalarlo. La primera versión importa paquetes JSON exportados desde la web: recorridos como segmentos, paraderos como puntos y polígonos como contornos. No genera todavía edificios, rellenos de polígonos ni calles OSM.\n\n## Atribución
 
 © OpenStreetMap contributors. Los datos de OpenStreetMap se distribuyen bajo la Open Database License (ODbL). Consulta https://www.openstreetmap.org/copyright.
