@@ -87,3 +87,17 @@ kbd { padding: 3px 4px; border: 1px solid #343b47; border-radius: 4px; color: #8
   .brand-tag, .topbar-center, .connection { display: none; }
   .map-hint { white-space: normal; text-align: center; }
 }
+
+.button:disabled, .tool:disabled { opacity: .38; cursor: not-allowed; }
+.map-canvas.drawing { cursor: crosshair; }
+.polygon-list { display: flex; flex-direction: column; gap: 5px; max-height: 270px; overflow: auto; }
+.polygon-item { display: flex; align-items: center; gap: 4px; padding: 5px 6px; border: 1px solid #303945; border-radius: 7px; background: #1c222b; }
+.polygon-focus { min-width: 0; flex: 1; display: flex; align-items: center; gap: 9px; padding: 3px; border: 0; background: transparent; text-align: left; }
+.polygon-symbol { color: var(--accent); font-size: 17px; }
+.polygon-focus > span:last-child { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.polygon-focus strong { overflow: hidden; color: #e3e8ef; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.polygon-focus small { color: var(--muted); font-size: 9px; }
+.delete-polygon { width: 25px; height: 25px; border: 0; border-radius: 5px; background: transparent; color: #8993a3; font-size: 18px; }
+.delete-polygon:hover { background: #432b30; color: #ff9c9c; }
+.add-polygon { padding: 8px; border: 1px dashed #48533e; border-radius: 6px; background: #242d20; color: var(--accent); font-size: 10px; font-weight: 700; }
+.draft-status { padding: 7px 8px; border-radius: 5px; background: #293326; color: #c4e8a1; font-size: 9px; }
